@@ -101,6 +101,18 @@
 # v1.11.2 2026-12-23 GetUnloadOption eklendi (Immediately): NX eski kodu hafızada
 #                   tutup yeni dosya yerine onu çalıştırıyordu. Artık her
 #                   çalıştırmada dosyanın güncel hali kullanılır.
+# v1.11.3 2026-12-23 Sağ tık menüsü gösterilmeden kapanıyordu (menu.Dispose
+#                   kaldırıldı). Yedek yol: DLX'e eklenirse btnUp, btnDown,
+#                   btnStart, btnRemove, btnReset düğmeleri listede seçili
+#                   satıra aynı işlemleri uygular.
+# v1.11.4 2026-12-23 Sağ tık menüsü ve Yukarı/Aşağı taşıma NX'te test edildi,
+#                   çalışıyor. Liste sütun başlıklarına tıklayınca yapılan
+#                   sıralama kapatıldı (liste hep P1, P2... sırasında kalır).
+# v1.12 2026-12-23  Listeden tıklanan nokta, nokta seçme adımı açıkken de ayırt
+#                   edilir: diğer noktaların ekran vurgusu kaldırılır (seçim
+#                   listesine dokunulmaz). [liste] teşhis satırları kaldırıldı
+#                   (sadece hata mesajları kaldı). DLX: liste başlığı
+#                   "Seçilen Noktalar (sağ tık: sırayı düzenle)".
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -114,7 +126,7 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.11.2"
+VERSION = "v1.12"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -201,6 +213,12 @@ class Deep_test:
             self.tolOverrides = self.find_optional("tolOverrides")
             self.noteView = self.find_optional("noteView")
             self.radiusValues = self.find_optional("radiusValues")
+            # Sıra düğmeleri (DLX'te varsa)
+            self.btnUp = self.find_optional("btnUp")
+            self.btnDown = self.find_optional("btnDown")
+            self.btnStart = self.find_optional("btnStart")
+            self.btnRemove = self.find_optional("btnRemove")
+            self.btnReset = self.find_optional("btnReset")
 
             if self.string0 is not None:
                 self.string0.Value = VERSION
@@ -247,6 +265,19 @@ class Deep_test:
     def update_cb(self, block):
         try:
             # Nokta seçimi, CSYS veya sıralama değişince listeyi yenile
+            # Not: blokları == ile karşılaştır (NX her çağrıda farklı nesne verebilir)
+            buttons = [(self.btnUp, self.MENU_UP), (self.btnDown, self.MENU_DOWN),
+                       (self.btnStart, self.MENU_START), (self.btnRemove, self.MENU_REMOVE),
+                       (self.btnReset, self.MENU_RESET)]
+            action = next((a for b, a in buttons if b is not None and block == b), None)
+            if action is not None:
+                i = getattr(self, "_selected_index", None)
+                if not i and action != self.MENU_RESET:
+                    self.theUI.NXMessageBox.Show("Nokta Listesi", NXOpen.NXMessageBox.DialogType.Information,
+                                                 "Önce listeden bir nokta seçin.")
+                else:
+                    self.apply_list_action(action, i)
+                return 0
             if block is self.autoSortToggle and block is not None:
                 self.order_override = None   # sıralama değişti: elle yapılan düzeltmeyi sıfırla
             if block in (self.coord_system0, self.PointSelection, self.autoSortToggle,
@@ -329,13 +360,17 @@ class Deep_test:
         if not hasattr(self.pointList, "SetListItems"):  # Tree List ise sütun ekle
             for i, title in enumerate(["No", "X", "Y", "Z", "Tip", "R"]):
                 self.pointList.InsertColumn(i, title, 70 if i in (0, 4) else 90)
+                # Başlığa tıklayınca liste yeniden sıralanmasın: sıra hep P1, P2... kalsın
+                try:
+                    self.pointList.SetColumnSortable(i, False)
+                except Exception as ex:
+                    self.log(f"[liste] sütun sıralaması kapatılamadı: {ex}")
             # Satıra tıklayınca vurgula, sağ tıkta menü göster
             for setter, handler in (("SetOnSelectHandler", self.on_tree_select),
                                     ("SetOnMenuHandler", self.on_tree_menu),
                                     ("SetOnMenuSelectionHandler", self.on_tree_menu_select)):
                 try:
                     getattr(self.pointList, setter)(handler)
-                    self.log(f"[liste] {setter} bağlandı")
                 except Exception as ex:
                     self.log(f"[liste] {setter} BAĞLANAMADI: {ex}")
         self.list_ready = True
@@ -371,29 +406,41 @@ class Deep_test:
         self._highlighted = []
 
     def on_tree_select(self, tree, node, column_id, selected):
-        self.log(f"[liste] satır seçildi: {getattr(node, 'DisplayText', '?')} seçili={selected}")
+        if selected:
+            self._selected_index = self.node_index(node)
         try:
             self.clear_highlight()
             if not selected:
                 return
             pts = self.get_ordered_points()
-            # Çoklu seçimde seçili tüm satırları vurgula
+            # Çoklu seçimde seçili tüm satırlar
             nodes = []
             try:
                 nodes = list(tree.GetSelectedNodes())
             except Exception:
                 nodes = [node]
+            chosen = []
             for n in nodes:
                 i = self.node_index(n)
                 if i and 1 <= i <= len(pts):
-                    pts[i - 1].Highlight()
-                    self._highlighted.append(pts[i - 1])
-            self.log(f"[liste] vurgulanan nokta sayısı: {len(self._highlighted)}")
+                    chosen.append(pts[i - 1])
+            chosen_tags = {c.Tag for c in chosen}
+            # Nokta seçme adımı açıkken NX tüm seçili noktaları vurgular. Diğerlerinin
+            # vurgusunu kaldırıp sadece tıklananı vurgula. Seçim listesi DEĞİŞMEZ,
+            # sadece ekrandaki görünüm değişir.
+            for p in pts:
+                if p.Tag not in chosen_tags:
+                    try:
+                        p.Unhighlight()
+                    except Exception:
+                        pass
+            for c in chosen:
+                c.Highlight()
+                self._highlighted.append(c)
         except Exception as ex:
             self.log(f"[liste] vurgulama hatası: {ex}")
 
     def on_tree_menu(self, tree, node, column_id):
-        self.log(f"[liste] sağ tık: {getattr(node, 'DisplayText', None)}")
         try:
             if node is None or self.node_index(node) is None:
                 return
@@ -406,18 +453,18 @@ class Deep_test:
                     menu.AddMenuItem(item_id, text)
                 except TypeError:
                     menu.AddMenuItem(item_id, text, "")
-            tree.SetMenu(menu)
-            try:
-                menu.Dispose()
-            except Exception:
-                pass
+            tree.SetMenu(menu)   # menu.Dispose() çağrılmıyor: menü gösterilmeden kapanıyordu
+            self._last_menu = menu
         except Exception as ex:
             self.theUI.NXMessageBox.Show("Nokta Listesi", NXOpen.NXMessageBox.DialogType.Warning,
                                          "Sağ tık menüsü açılamadı: " + str(ex))
 
     def on_tree_menu_select(self, tree, node, menu_item_id):
+        self.apply_list_action(menu_item_id, self.node_index(node))
+
+    def apply_list_action(self, menu_item_id, i):
+        # Menüden veya düğmelerden gelen sıra işlemleri (i: 1'den başlayan satır no)
         try:
-            i = self.node_index(node)
             pts = self.get_ordered_points()
             if not i or not (1 <= i <= len(pts)):
                 return
@@ -446,6 +493,15 @@ class Deep_test:
             self.order_override = [p.Tag for p in pts]
             self.clear_highlight()
             self.refresh_point_list()
+            # Taşınan nokta seçili kalsın (art arda yukarı/aşağı basılabilsin)
+            if menu_item_id == self.MENU_UP and k > 0:
+                self._selected_index = k
+            elif menu_item_id == self.MENU_DOWN and k < len(pts) - 1:
+                self._selected_index = k + 2
+            elif menu_item_id == self.MENU_START:
+                self._selected_index = 1
+            else:
+                self._selected_index = None
         except Exception as ex:
             self.theUI.NXMessageBox.Show("Nokta Listesi", NXOpen.NXMessageBox.DialogType.Warning,
                                          "İşlem yapılamadı: " + str(ex))

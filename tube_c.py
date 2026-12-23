@@ -52,6 +52,8 @@
 #                   noteView (String): numaraların konacağı view adı (boş = ilk
 #                   view). Listing penceresi kullanılan view'u ve ölçeğini,
 #                   sheet'teki tüm view adlarını yazar.
+# v1.6.1 2026-12-23 Teşhis: listing penceresine her noktanın mutlak koordinatı
+#                   ve sheet'te hesaplanan yeri yazılıyor (numara birikme sorunu).
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -65,7 +67,7 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.6"
+VERSION = "v1.6.1"
 
 # .dlx dosyasının adı (bu .py ile AYNI klasörde olmalı)
 DLX_NAME = "tube_c.dlx"
@@ -571,6 +573,11 @@ class Deep_test:
 
                 #pointlere 1, 2, 3... sıra notları atma
                 if notes_on:
+                    # Teşhis: noktanın mutlak koordinatı ve sheet'te düştüğü yer
+                    dp = self.model_to_drawing(note_view, original_coords)
+                    listing_window.WriteLine("  [numara] P{:<3} mutlak ({}, {}, {}) -> sheet ({}, {})".format(
+                        index, self.fmt(original_coords.X), self.fmt(original_coords.Y),
+                        self.fmt(original_coords.Z), self.fmt(dp.X), self.fmt(dp.Y)))
                     # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo değerleri için
                     self.point_note(index, original_coords, note_view, note_offset, note_offset)  #Point Note 1 2 3
 

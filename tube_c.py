@@ -85,6 +85,16 @@
 #                     varsayılanı 1.
 #                   - Listing penceresinin sonunda ÖZET bölümü (nokta sayısı,
 #                     sıralama, numaralar, tablo, tolerans/referans/radius).
+# v1.10.1 2026-12-23 Tablodaki X, Y, Z sütun başlıklarından tolerans kaldırıldı
+#                   (eski: "X ±1,50" → yeni: "X"). Tolerans hücrelerde yazmaya devam ediyor.
+# v1.11 2026-12-23  Nokta listesi:
+#                   - Satıra tıklayınca nokta ekranda vurgulanır (çoklu seçim de).
+#                   - Sağ tık menüsü: Yukarı taşı, Aşağı taşı, Buradan başlat,
+#                     Listeden çıkar, Sırayı sıfırla. Elle yapılan sıra tablo ve
+#                     numaralarda da kullanılır.
+#                   Numara çakışması: her numara için noktanın çevresinde 8 yön
+#                   denenir, başka numaralara ve noktalara binmeyen yer seçilir.
+#                   Leader, yazının noktaya bakan tarafından çıkar.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -98,7 +108,7 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.10"
+VERSION = "v1.11"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -158,6 +168,10 @@ class Deep_test:
             self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
 
     def Dispose(self):
+        try:
+            self.clear_highlight()
+        except Exception:
+            pass
         if self.theDialog != None:
             self.theDialog.Dispose()
             self.theDialog = None
@@ -227,6 +241,8 @@ class Deep_test:
     def update_cb(self, block):
         try:
             # Nokta seçimi, CSYS veya sıralama değişince listeyi yenile
+            if block is self.autoSortToggle and block is not None:
+                self.order_override = None   # sıralama değişti: elle yapılan düzeltmeyi sıfırla
             if block in (self.coord_system0, self.PointSelection, self.autoSortToggle,
                          self.refPoints, self.plainPoints, self.tolOverrides, self.tolerance,
                          self.radiusValues):
@@ -268,6 +284,14 @@ class Deep_test:
                 objs.append(o)
             except Exception:
                 pass
+        # Sağ tık menüsüyle elle düzeltilmiş bir sıra varsa onu kullan
+        override = getattr(self, "order_override", None)
+        if override is not None:
+            by_tag = {o.Tag: o for o in objs}
+            ordered = [by_tag[t] for t in override if t in by_tag]
+            known = set(override)
+            ordered += [o for o in objs if o.Tag not in known]   # sonradan seçilenler sona
+            return ordered
         if self.toggle_value(self.autoSortToggle, False) and len(objs) > 2:
             objs = self.sort_nearest(objs)
         return objs
@@ -299,7 +323,113 @@ class Deep_test:
         if not hasattr(self.pointList, "SetListItems"):  # Tree List ise sütun ekle
             for i, title in enumerate(["No", "X", "Y", "Z", "Tip", "R"]):
                 self.pointList.InsertColumn(i, title, 70 if i in (0, 4) else 90)
+            # Satıra tıklayınca vurgula, sağ tıkta menü göster
+            for setter, handler in (("SetOnSelectHandler", self.on_tree_select),
+                                    ("SetOnMenuHandler", self.on_tree_menu),
+                                    ("SetOnMenuSelectionHandler", self.on_tree_menu_select)):
+                try:
+                    getattr(self.pointList, setter)(handler)
+                except Exception:
+                    pass
         self.list_ready = True
+
+    # ------------------------------------------------------------------
+    # v1.11 Listeden vurgulama ve sağ tık menüsü
+    # ------------------------------------------------------------------
+    MENU_UP, MENU_DOWN, MENU_START, MENU_REMOVE, MENU_RESET = 1, 2, 3, 4, 5
+
+    @staticmethod
+    def node_index(node):
+        # "P7" → 7 (1'den başlar)
+        try:
+            return int(str(node.DisplayText).strip().upper().lstrip("P"))
+        except Exception:
+            return None
+
+    def clear_highlight(self):
+        for p in getattr(self, "_highlighted", []):
+            try:
+                p.Unhighlight()
+            except Exception:
+                pass
+        self._highlighted = []
+
+    def on_tree_select(self, tree, node, column_id, selected):
+        try:
+            self.clear_highlight()
+            if not selected:
+                return
+            pts = self.get_ordered_points()
+            # Çoklu seçimde seçili tüm satırları vurgula
+            nodes = []
+            try:
+                nodes = list(tree.GetSelectedNodes())
+            except Exception:
+                nodes = [node]
+            for n in nodes:
+                i = self.node_index(n)
+                if i and 1 <= i <= len(pts):
+                    pts[i - 1].Highlight()
+                    self._highlighted.append(pts[i - 1])
+        except Exception:
+            pass
+
+    def on_tree_menu(self, tree, node, column_id):
+        try:
+            if node is None or self.node_index(node) is None:
+                return
+            menu = tree.CreateMenu()
+            items = ((self.MENU_UP, "Yukarı taşı"), (self.MENU_DOWN, "Aşağı taşı"),
+                     (self.MENU_START, "Buradan başlat (otomatik sırala)"),
+                     (self.MENU_REMOVE, "Listeden çıkar"), (self.MENU_RESET, "Sırayı sıfırla"))
+            for item_id, text in items:
+                try:
+                    menu.AddMenuItem(item_id, text)
+                except TypeError:
+                    menu.AddMenuItem(item_id, text, "")
+            tree.SetMenu(menu)
+            try:
+                menu.Dispose()
+            except Exception:
+                pass
+        except Exception as ex:
+            self.theUI.NXMessageBox.Show("Nokta Listesi", NXOpen.NXMessageBox.DialogType.Warning,
+                                         "Sağ tık menüsü açılamadı: " + str(ex))
+
+    def on_tree_menu_select(self, tree, node, menu_item_id):
+        try:
+            i = self.node_index(node)
+            pts = self.get_ordered_points()
+            if not i or not (1 <= i <= len(pts)):
+                return
+            k = i - 1
+            if menu_item_id == self.MENU_UP and k > 0:
+                pts[k - 1], pts[k] = pts[k], pts[k - 1]
+            elif menu_item_id == self.MENU_DOWN and k < len(pts) - 1:
+                pts[k + 1], pts[k] = pts[k], pts[k + 1]
+            elif menu_item_id == self.MENU_START:
+                rest = pts[:k] + pts[k + 1:]
+                pts = self.sort_nearest([pts[k]] + rest)
+            elif menu_item_id == self.MENU_REMOVE:
+                removed = pts.pop(k)
+                try:
+                    removed.Unhighlight()
+                except Exception:
+                    pass
+                remain = [o for o in self.PointSelection.GetSelectedObjects() if o.Tag != removed.Tag]
+                self.PointSelection.SetSelectedObjects(remain)
+            elif menu_item_id == self.MENU_RESET:
+                self.order_override = None
+                self.refresh_point_list()
+                return
+            else:
+                return
+            self.order_override = [p.Tag for p in pts]
+            self.clear_highlight()
+            self.refresh_point_list()
+        except Exception as ex:
+            self.theUI.NXMessageBox.Show("Nokta Listesi", NXOpen.NXMessageBox.DialogType.Warning,
+                                         "İşlem yapılamadı: " + str(ex))
 
     def refresh_point_list(self):
         if self.pointList is None or not getattr(self, "list_ready", False):
@@ -692,6 +822,49 @@ class Deep_test:
         lw.WriteLine(f"Sürüm             : tube_c {VERSION}")
 
     @staticmethod
+    def layout_labels(points, texts, size, offset):
+        # Her etiket için noktanın çevresinde 8 yön dener; başka etiketlere ve
+        # noktalara çarpmayan ilk yeri seçer. Hepsi doluysa mesafeyi artırır.
+        # points: sheet üzerindeki (x, y), sonuç: etiket merkezleri (x, y)
+        dirs = [(1, 1), (-1, 1), (1, -1), (-1, -1), (1.4, 0), (-1.4, 0), (0, 1.4), (0, -1.4)]
+        pad = size * 0.3
+        dot_r = size * 0.4
+        placed = []                                   # (xmin, ymin, xmax, ymax)
+
+        def box(cx, cy, text):
+            w = len(text) * size * 0.75 / 2 + pad
+            h = size / 2 + pad
+            return (cx - w, cy - h, cx + w, cy + h)
+
+        def hits(b):
+            for o in placed:
+                if b[0] < o[2] and b[2] > o[0] and b[1] < o[3] and b[3] > o[1]:
+                    return True
+            for (px, py) in points:                   # yazı başka bir noktanın üstüne gelmesin
+                if b[0] - dot_r < px < b[2] + dot_r and b[1] - dot_r < py < b[3] + dot_r:
+                    return True
+            return False
+
+        result = []
+        for (px, py), text in zip(points, texts):
+            chosen = None
+            for mult in (1.0, 1.6, 2.3, 3.2):
+                for dx, dy in dirs:
+                    cx, cy = px + dx * offset * mult, py + dy * offset * mult
+                    b = box(cx, cy, text)
+                    if not hits(b):
+                        chosen = (cx, cy, b)
+                        break
+                if chosen:
+                    break
+            if chosen is None:                        # yer yoksa varsayılan yön
+                cx, cy = px + offset, py + offset
+                chosen = (cx, cy, box(cx, cy, text))
+            placed.append(chosen[2])
+            result.append((chosen[0], chosen[1]))
+        return result
+
+    @staticmethod
     def note_arrowhead():
         # NOTE_ARROWHEAD'deki adı dener; sürümde yoksa sıradakine geçer
         types = NXOpen.Annotations.LeaderData.ArrowheadType
@@ -702,11 +875,13 @@ class Deep_test:
 
     # Seçili pointlere draft ortamında 1, 2, 3... notlarını atar
     # model_pt: noktanın MUTLAK koordinatı (point.Coordinates), CSYS'ye dönüştürülmüş değil
-    def point_note(self, index, model_pt, view, offset_x=8.0, offset_y=8.0):
+    def point_note(self, index, model_pt, view, offset_x=8.0, offset_y=8.0, note_xy=None):
         try:
             markId1 = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Point Note")
 
             draw_pt = self.model_to_drawing(view, model_pt)  # noktanın sheet üzerindeki yeri
+            if note_xy is None:
+                note_xy = (draw_pt.X + offset_x, draw_pt.Y + offset_y)
 
             draftingNoteBuilder1 = self.workPart.Annotations.CreateDraftingNoteBuilder(NXOpen.Annotations.SimpleDraftingAid.Null)
             draftingNoteBuilder1.TextAlignment = NXOpen.Annotations.DraftingNoteBuilder.TextAlign.Top
@@ -722,14 +897,16 @@ class Deep_test:
             leaderData1.StubSize = 6.0
             leaderData1.Arrowhead = self.note_arrowhead()
             leaderData1.VerticalAttachment = NXOpen.Annotations.LeaderVerticalAttachment.Center
-            leaderData1.StubSide = NXOpen.Annotations.LeaderSide.Right  # Nottan çıkan ok konumu
+            # Yazı noktanın solundaysa leader yazının sağından, sağındaysa solundan çıkar
+            leaderData1.StubSide = (NXOpen.Annotations.LeaderSide.Right if note_xy[0] < draw_pt.X
+                                    else NXOpen.Annotations.LeaderSide.Left)
             draftingNoteBuilder1.Leader.Leaders.Append(leaderData1)
 
             # Ok ucu: noktanın drawing üzerindeki yeri
             leaderData1.Leader.SetValue(NXOpen.InferSnapType.SnapType.NotSet, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt)
 
             # Not yazısı: noktanın biraz sağ-üstü
-            note_pt = NXOpen.Point3d(draw_pt.X + offset_x, draw_pt.Y + offset_y, 0.0)
+            note_pt = NXOpen.Point3d(note_xy[0], note_xy[1], 0.0)
             draftingNoteBuilder1.Origin.Origin.SetValue(NXOpen.TaggedObject.Null, NXOpen.View.Null, note_pt)
             draftingNoteBuilder1.Origin.SetInferRelativeToGeometry(False)
 
@@ -750,6 +927,7 @@ class Deep_test:
         # Tüm işlem için tek geri alma noktası: hata olursa buraya dönülür
         undo_all = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Tüp Nokta Koordinat Tablosu")
 
+        self.clear_highlight()
         try:
             rules = self.get_point_rules()
             listing_window = self.theSession.ListingWindow
@@ -775,6 +953,12 @@ class Deep_test:
                 if k != 1.0:
                     listing_window.WriteLine(f"Birim düzeltmesi uygulandı: x{k:g} (inç → mm)")
                 listing_window.WriteLine("-" * 45)
+                # Tüm numaraların yerini önceden hesapla: birbirine ve noktalara binmesin
+                draw_pts = [self.model_to_drawing(note_view, p.Coordinates) for p in selected_points]
+                note_places = self.layout_labels(
+                    [(d.X, d.Y) for d in draw_pts],
+                    [f"P{i}" for i in range(1, len(draw_pts) + 1)],
+                    NOTE_TEXT_SIZE, note_offset)
 
             for index, point in enumerate(selected_points, start=1):
                 selected_items = selected_items +1
@@ -785,7 +969,8 @@ class Deep_test:
                 #pointlere 1, 2, 3... sıra notları atma
                 if notes_on:
                     # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo değerleri için
-                    self.point_note(index, original_coords, note_view, note_offset, note_offset)  #Point Note 1 2 3
+                    self.point_note(index, original_coords, note_view, note_offset, note_offset,
+                                    note_places[index - 1])  #Point Note 1 2 3
 
 
                 # Normalleştirme: -0.00 → 0.00, 2 ondalık basamağa yuvarla
@@ -852,7 +1037,6 @@ class Deep_test:
                 except Exception as fit_ex:
                     listing_window.WriteLine("Uyarı: hücre sığdırma ayarı uygulanamadı: " + str(fit_ex))
 
-                tol_text = "±" + f"{self.double_value(self.tolerance, 1.5):.2f}".replace(".", ",")
                 point_count = selected_items
                 colums = 5
                 rows = point_count + 2
@@ -888,9 +1072,9 @@ class Deep_test:
                 if not self.merge_cells(tabnote, 0, 0, 0, colums - 1):
                     listing_window.WriteLine("Uyarı: başlık hücreleri birleştirilemedi.")
                 self.set_cell(table1, tabnote, 1, 0, "NOKTA / \npoint")
-                self.set_cell(table1, tabnote, 1, 1, "X \n " + tol_text)
-                self.set_cell(table1, tabnote, 1, 2, "Y \n " + tol_text)
-                self.set_cell(table1, tabnote, 1, 3, "Z \n " + tol_text)
+                self.set_cell(table1, tabnote, 1, 1, "X")
+                self.set_cell(table1, tabnote, 1, 2, "Y")
+                self.set_cell(table1, tabnote, 1, 3, "Z")
                 if colums == 5:
                     self.set_cell(table1, tabnote, 1, 4, "R")
             # Tablo oluşturma son

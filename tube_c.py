@@ -98,6 +98,9 @@
 # v1.11.1 2026-12-23 Teşhis: liste olaylarının (tıklama, sağ tık) bağlanıp
 #                   bağlanmadığı ve çağrılıp çağrılmadığı listing penceresine
 #                   yazılıyor (v1.11'de vurgulama/menü çalışmadı, hata da yoktu).
+# v1.11.2 2026-12-23 GetUnloadOption eklendi (Immediately): NX eski kodu hafızada
+#                   tutup yeni dosya yerine onu çalıştırıyordu. Artık her
+#                   çalıştırmada dosyanın güncel hali kullanılır.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -111,7 +114,7 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.11.1"
+VERSION = "v1.11.2"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -1197,6 +1200,11 @@ def main():
         if theDeep_test != None:
             theDeep_test.Dispose()
             theDeep_test = None
+
+def GetUnloadOption(arg):
+    # NX bu kodu iş bitince hemen hafızadan atsın. Böylece dosyada yapılan
+    # değişiklikler, NX'i yeniden başlatmadan bir sonraki çalıştırmada geçerli olur.
+    return NXOpen.Session.LibraryUnloadOption.Immediately
 
 if __name__ == '__main__':
     main()

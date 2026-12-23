@@ -77,6 +77,8 @@
 #                   Retain Value kapatıldı.
 # v1.9.3 2026-12-23 Tablo başlığı: "KOORDINAT TABLOSU / Coordinate Table"
 #                   (eski: "... TEMEL ÖLÇÜ / ... Basic Dimensions"). TABLE_TITLE.
+# v1.9.4 2026-12-23 Nokta notlarının leader ucu ok yerine dolu nokta (dot).
+#                   NOTE_ARROWHEAD ile değiştirilebilir.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -90,10 +92,13 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.9.3"
+VERSION = "v1.9.4"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
+
+# Nokta notlarındaki okun ucu: "FilledDot" (dolu nokta), "FilledArrow" (ok)
+NOTE_ARROWHEAD = "FilledDot"
 
 # Tablonun başlığı (\n = alt satır)
 TABLE_TITLE = "KOORDINAT TABLOSU /\nCoordinate Table"
@@ -640,6 +645,15 @@ class Deep_test:
         cache[view.Tag] = factor
         return factor
 
+    @staticmethod
+    def note_arrowhead():
+        # NOTE_ARROWHEAD'deki adı dener; sürümde yoksa sıradakine geçer
+        types = NXOpen.Annotations.LeaderData.ArrowheadType
+        for name in (NOTE_ARROWHEAD, "FilledDot", "Dot", "FilledArrow"):
+            if hasattr(types, name):
+                return getattr(types, name)
+        return types.FilledArrow
+
     # Seçili pointlere draft ortamında 1, 2, 3... notlarını atar
     # model_pt: noktanın MUTLAK koordinatı (point.Coordinates), CSYS'ye dönüştürülmüş değil
     def point_note(self, index, model_pt, view, offset_x=8.0, offset_y=8.0):
@@ -660,7 +674,7 @@ class Deep_test:
 
             leaderData1 = self.workPart.Annotations.CreateLeaderData()
             leaderData1.StubSize = 6.0
-            leaderData1.Arrowhead = NXOpen.Annotations.LeaderData.ArrowheadType.FilledArrow
+            leaderData1.Arrowhead = self.note_arrowhead()
             leaderData1.VerticalAttachment = NXOpen.Annotations.LeaderVerticalAttachment.Center
             leaderData1.StubSide = NXOpen.Annotations.LeaderSide.Right  # Nottan çıkan ok konumu
             draftingNoteBuilder1.Leader.Leaders.Append(leaderData1)

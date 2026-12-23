@@ -79,6 +79,12 @@
 #                   (eski: "... TEMEL ÖLÇÜ / ... Basic Dimensions"). TABLE_TITLE.
 # v1.9.4 2026-12-23 Nokta notlarının leader ucu ok yerine dolu nokta (dot).
 #                   NOTE_ARROWHEAD ile değiştirilebilir.
+# v1.10 2026-12-23  Yeni kullanıcı için bilgilendirme:
+#                   - DLX: tüm alanlara açıklama (tooltip), seçim bloğuna ve
+#                     dialog'a durum satırı mesajı (cue), "Toleranssız Noktalar"
+#                     varsayılanı 1.
+#                   - Listing penceresinin sonunda ÖZET bölümü (nokta sayısı,
+#                     sıralama, numaralar, tablo, tolerans/referans/radius).
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -92,7 +98,7 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.9.4"
+VERSION = "v1.10"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -646,6 +652,46 @@ class Deep_test:
         return factor
 
     @staticmethod
+    def points_text(nums):
+        # {2,3,4,10} → "P2-P4, P10"
+        nums = sorted(nums)
+        if not nums:
+            return "yok"
+        parts, start, prev = [], nums[0], nums[0]
+        for n in nums[1:] + [None]:
+            if n is not None and n == prev + 1:
+                prev = n
+                continue
+            parts.append(f"P{start}" if start == prev else f"P{start}-P{prev}")
+            if n is not None:
+                start = prev = n
+        return ", ".join(parts)
+
+    def write_summary(self, lw, count, notes_on, note_view, rules, table_size):
+        lw.WriteLine("")
+        lw.WriteLine("=" * 45)
+        lw.WriteLine("ÖZET")
+        lw.WriteLine("=" * 45)
+        lw.WriteLine(f"Nokta sayısı      : {count}")
+        lw.WriteLine("Sıralama          : " + ("otomatik (en yakın nokta)"
+                     if self.toggle_value(self.autoSortToggle, False) else "seçim sırası"))
+        if notes_on and note_view is not None:
+            lw.WriteLine(f"Numaralar         : P1-P{count} yazıldı ({note_view.Name})")
+        else:
+            lw.WriteLine("Numaralar         : kapalı")
+        if table_size:
+            r, c = table_size
+            lw.WriteLine(f"Tablo             : oluşturuldu ({r} satır x {c} sütun)")
+        else:
+            lw.WriteLine("Tablo             : kapalı")
+        lw.WriteLine("Genel tolerans    : ± " + self.fmt(rules["default"]))
+        lw.WriteLine("Referans          : " + self.points_text(rules["ref"]))
+        lw.WriteLine("Toleranssız       : " + self.points_text(rules["plain"]))
+        lw.WriteLine("Özel tolerans     : " + self.points_text(rules["tol"].keys()))
+        lw.WriteLine("Radius            : " + self.points_text(rules["radius"].keys()))
+        lw.WriteLine(f"Sürüm             : tube_c {VERSION}")
+
+    @staticmethod
     def note_arrowhead():
         # NOTE_ARROWHEAD'deki adı dener; sürümde yoksa sıradakine geçer
         types = NXOpen.Annotations.LeaderData.ArrowheadType
@@ -708,6 +754,7 @@ class Deep_test:
             rules = self.get_point_rules()
             listing_window = self.theSession.ListingWindow
             listing_window.Open()
+            listing_window.WriteLine(f"tube_c {VERSION}")
             listing_window.WriteLine("Seçilen Noktaların Koordinat Sistemi Göre Koordinatları (Sıralı):")
 
             # Tablo başlığını yazdır: Point, X, Y, Z, R
@@ -896,6 +943,9 @@ class Deep_test:
                 failed = self.apply_fit_methods(tabnote, rows, colums)
                 if failed:
                     listing_window.WriteLine(f"Uyarı: {failed} hücreye sığdırma ayarı uygulanamadı.")
+
+            self.write_summary(listing_window, len(selected_points), notes_on, note_view, rules,
+                               (rows, colums) if self.toggle0.Value == True else None)
 
         except Exception as ex:
             # Yarım kalan numara/tabloyu sil: işlem başlamadan önceki hale dön

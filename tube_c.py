@@ -54,6 +54,9 @@
 #                   sheet'teki tüm view adlarını yazar.
 # v1.6.1 2026-12-23 Teşhis: listing penceresine her noktanın mutlak koordinatı
 #                   ve sheet'te hesaplanan yeri yazılıyor (numara birikme sorunu).
+# v1.6.2 2026-12-23 Numara birikme sorunu çözüldü: MapModelToDrawing sonucu
+#                   inç olarak dönüyordu (160 mm → 6,30). Birim otomatik
+#                   ölçülüp gerekirse x25,4 ile mm'ye çevriliyor.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -67,7 +70,7 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.6.1"
+VERSION = "v1.6.2"
 
 # .dlx dosyasının adı (bu .py ile AYNI klasörde olmalı)
 DLX_NAME = "tube_c.dlx"
@@ -491,7 +494,36 @@ class Deep_test:
     # Mutlak model koordinatını (3D) drawing sheet koordinatına (2D) çevirir
     def model_to_drawing(self, view, model_pt):
         xy = self.ufs.View.MapModelToDrawing(view.Tag, [model_pt.X, model_pt.Y, model_pt.Z])
-        return NXOpen.Point3d(xy[0], xy[1], 0.0)
+        k = self.map_unit_factor(view)
+        return NXOpen.Point3d(xy[0] * k, xy[1] * k, 0.0)
+
+    def map_unit_factor(self, view):
+        # MapModelToDrawing bazı dosyalarda sonucu İNÇ olarak veriyor, notlar ise mm
+        # bekliyor. Model uzayında 100 mm'lik üç adımın sheet'teki boyunu ölçüp,
+        # view ölçeğiyle karşılaştırarak birimi buluruz (1 veya 25,4).
+        cache = self.__dict__.setdefault("_unit_factor", {})
+        if view.Tag in cache:
+            return cache[view.Tag]
+        m = lambda x, y, z: self.ufs.View.MapModelToDrawing(view.Tag, [x, y, z])
+        b = m(0.0, 0.0, 0.0)
+        total = 0.0
+        for d in ((100.0, 0.0, 0.0), (0.0, 100.0, 0.0), (0.0, 0.0, 100.0)):
+            q = m(*d)
+            total += (q[0] - b[0]) ** 2 + (q[1] - b[1]) ** 2
+        measured = (total / 2.0) ** 0.5 / 100.0   # sheet birimi / model mm
+        try:
+            scale = view.Style.General.Scale
+        except Exception:
+            scale = 1.0
+        factor = 1.0
+        if measured > 0 and scale > 0:
+            ratio = scale / measured
+            if abs(ratio - 25.4) < 1.0:
+                factor = 25.4          # sonuç inç gelmiş → mm'ye çevir
+            elif abs(ratio - 1 / 25.4) < 0.01:
+                factor = 1 / 25.4
+        cache[view.Tag] = factor
+        return factor
 
     # Seçili pointlere draft ortamında 1, 2, 3... notlarını atar
     # model_pt: noktanın MUTLAK koordinatı (point.Coordinates), CSYS'ye dönüştürülmüş değil
@@ -563,6 +595,9 @@ class Deep_test:
                 listing_window.WriteLine("Numaralar için kullanılan view: " + note_view.Name +
                                          self.view_scale_text(note_view))
                 listing_window.WriteLine("Sheet'teki view'lar: " + ", ".join(self.sheet_view_names()))
+                k = self.map_unit_factor(note_view)
+                if k != 1.0:
+                    listing_window.WriteLine(f"Birim düzeltmesi uygulandı: x{k:g} (inç → mm)")
                 listing_window.WriteLine("-" * 45)
 
             for index, point in enumerate(selected_points, start=1):

@@ -95,6 +95,9 @@
 #                   Numara çakışması: her numara için noktanın çevresinde 8 yön
 #                   denenir, başka numaralara ve noktalara binmeyen yer seçilir.
 #                   Leader, yazının noktaya bakan tarafından çıkar.
+# v1.11.1 2026-12-23 Teşhis: liste olaylarının (tıklama, sağ tık) bağlanıp
+#                   bağlanmadığı ve çağrılıp çağrılmadığı listing penceresine
+#                   yazılıyor (v1.11'de vurgulama/menü çalışmadı, hata da yoktu).
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -108,7 +111,7 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.11"
+VERSION = "v1.11.1"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -329,14 +332,24 @@ class Deep_test:
                                     ("SetOnMenuSelectionHandler", self.on_tree_menu_select)):
                 try:
                     getattr(self.pointList, setter)(handler)
-                except Exception:
-                    pass
+                    self.log(f"[liste] {setter} bağlandı")
+                except Exception as ex:
+                    self.log(f"[liste] {setter} BAĞLANAMADI: {ex}")
         self.list_ready = True
 
     # ------------------------------------------------------------------
     # v1.11 Listeden vurgulama ve sağ tık menüsü
     # ------------------------------------------------------------------
     MENU_UP, MENU_DOWN, MENU_START, MENU_REMOVE, MENU_RESET = 1, 2, 3, 4, 5
+
+    def log(self, msg):
+        # Teşhis mesajı: Listing penceresine yazar
+        try:
+            lw = self.theSession.ListingWindow
+            lw.Open()
+            lw.WriteLine(msg)
+        except Exception:
+            pass
 
     @staticmethod
     def node_index(node):
@@ -355,6 +368,7 @@ class Deep_test:
         self._highlighted = []
 
     def on_tree_select(self, tree, node, column_id, selected):
+        self.log(f"[liste] satır seçildi: {getattr(node, 'DisplayText', '?')} seçili={selected}")
         try:
             self.clear_highlight()
             if not selected:
@@ -371,10 +385,12 @@ class Deep_test:
                 if i and 1 <= i <= len(pts):
                     pts[i - 1].Highlight()
                     self._highlighted.append(pts[i - 1])
-        except Exception:
-            pass
+            self.log(f"[liste] vurgulanan nokta sayısı: {len(self._highlighted)}")
+        except Exception as ex:
+            self.log(f"[liste] vurgulama hatası: {ex}")
 
     def on_tree_menu(self, tree, node, column_id):
+        self.log(f"[liste] sağ tık: {getattr(node, 'DisplayText', None)}")
         try:
             if node is None or self.node_index(node) is None:
                 return

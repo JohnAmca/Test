@@ -57,6 +57,14 @@
 # v1.6.2 2026-12-23 Numara birikme sorunu çözüldü: MapModelToDrawing sonucu
 #                   inç olarak dönüyordu (160 mm → 6,30). Birim otomatik
 #                   ölçülüp gerekirse x25,4 ile mm'ye çevriliyor.
+# v1.7 2026-12-23   Nokta notları "P1, P2..." yazıyor, yazı yüksekliği 10 → 5 mm
+#                   (NOTE_TEXT_SIZE). Tablonun başlık satırı tüm sütunlar boyunca
+#                   birleştiriliyor (merge). Teşhis satırları kaldırıldı.
+# v1.8 2026-12-23   R sütunu elle giriliyor (yeni String bloğu: radiusValues):
+#                   "4-9=50,8±1,5; 12=38; 14=(25)". Listelenmeyen noktalar "-".
+#                   Tolerans yazılmazsa genel tolerans, ±0 → toleranssız,
+#                   parantez → referans. Listede ve listing'de R görünüyor.
+#                   (Otomatik radius hesabı kullanılmıyor.)
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -70,7 +78,10 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.6.2"
+VERSION = "v1.8"
+
+# Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
+NOTE_TEXT_SIZE = 5.0
 
 # .dlx dosyasının adı (bu .py ile AYNI klasörde olmalı)
 DLX_NAME = "tube_c.dlx"
@@ -138,6 +149,7 @@ class Deep_test:
             self.plainPoints = self.find_optional("plainPoints")
             self.tolOverrides = self.find_optional("tolOverrides")
             self.noteView = self.find_optional("noteView")
+            self.radiusValues = self.find_optional("radiusValues")
 
             if self.string0 is not None:
                 self.string0.Value = VERSION
@@ -181,7 +193,8 @@ class Deep_test:
         try:
             # Nokta seçimi, CSYS veya sıralama değişince listeyi yenile
             if block in (self.coord_system0, self.PointSelection, self.autoSortToggle,
-                         self.refPoints, self.plainPoints, self.tolOverrides, self.tolerance):
+                         self.refPoints, self.plainPoints, self.tolOverrides, self.tolerance,
+                         self.radiusValues):
                 self.refresh_point_list()
         except Exception as ex:
             # ---- Enter your exception handling code here -----
@@ -249,7 +262,7 @@ class Deep_test:
         if self.pointList is None or self.list_ready:
             return
         if not hasattr(self.pointList, "SetListItems"):  # Tree List ise sütun ekle
-            for i, title in enumerate(["No", "X", "Y", "Z", "Tip"]):
+            for i, title in enumerate(["No", "X", "Y", "Z", "Tip", "R"]):
                 self.pointList.InsertColumn(i, title, 70 if i in (0, 4) else 90)
         self.list_ready = True
 
@@ -268,16 +281,17 @@ class Deep_test:
                 if origin is not None:
                     c = self.transform_point(c, origin, orientation)
                 if rules is None:
-                    tip = "?"
+                    tip, rtext = "?", "?"
                 else:
                     kind, tol = self.point_kind(i, rules)
                     tip = {"ref": "Ref", "plain": "-"}.get(kind) or ("±" + self.fmt(tol))
-                rows.append((f"P{i}", self.fmt(c.X), self.fmt(c.Y), self.fmt(c.Z), tip))
+                    rtext = self.radius_text(i, rules)
+                rows.append((f"P{i}", self.fmt(c.X), self.fmt(c.Y), self.fmt(c.Z), tip, rtext))
 
             t = self.pointList
             if hasattr(t, "SetListItems"):
                 # List Box bloğu kullanılıyorsa: tek sütun, hizalı metin
-                t.SetListItems(["{:<5}{:>10}{:>10}{:>10}{:>8}".format(*r) for r in rows])
+                t.SetListItems(["{:<5}{:>10}{:>10}{:>10}{:>8}{:>16}".format(*r) for r in rows])
                 return
 
             # Tree List bloğu
@@ -290,7 +304,7 @@ class Deep_test:
             for r in rows:
                 node = t.CreateNode(r[0])
                 self.insert_root_node(t, node, opt)
-                for col in (1, 2, 3, 4):
+                for col in (1, 2, 3, 4, 5):
                     node.SetColumnDisplayText(col, r[col])
         except Exception as ex:
             # Liste çalışmazsa ana işi engellemesin: listeyi kapat, bir kez uyar
@@ -360,6 +374,48 @@ class Deep_test:
                 result[n] = tol
         return result
 
+    @classmethod
+    def parse_radius_values(cls, text):
+        # "4-9=50,8±1,5; 12=38; 14=(25)" →
+        #   {4..9: (50.8, 1.5, False), 12: (38, None, False), 14: (25, None, True)}
+        # ± yerine +- veya +/- de yazılabilir. Tolerans yazılmazsa genel tolerans,
+        # ±0 yazılırsa toleranssız, parantez içinde yazılırsa referans.
+        result = {}
+        for entry in re.split(r"[;\n]+", text or ""):
+            e = entry.replace(" ", "")
+            if not e:
+                continue
+            if "=" not in e:
+                raise Exception(f"'Radius' alanında '=' eksik: '{entry.strip()}'\n"
+                                "Örnek yazım: 4-9=50,8±1,5; 12=38")
+            pts, val = e.split("=", 1)
+            ref = val.startswith("(") and val.endswith(")")
+            if ref:
+                val = val[1:-1]
+            m = re.fullmatch(r"(-?\d+(?:[.,]\d+)?)(?:(?:±|\+/-|\+-)(\d+(?:[.,]\d+)?))?", val)
+            if not m:
+                raise Exception(f"'Radius' alanında anlaşılmayan değer: '{val}'\n"
+                                "Örnek yazım: 4-9=50,8±1,5; 12=38")
+            r = float(m.group(1).replace(",", "."))
+            tol = float(m.group(2).replace(",", ".")) if m.group(2) else None
+            for n in cls.parse_point_list(pts, "Radius"):
+                result[n] = (r, tol, ref)
+        return result
+
+    def radius_text(self, index, rules):
+        item = rules["radius"].get(index)
+        if item is None:
+            return "-"                       # bu noktada radius yok
+        r, tol, ref = item
+        v = self.fmt(r)
+        if ref:
+            return f"({v})"
+        if tol is None:
+            tol = rules["default"]           # tolerans yazılmadıysa genel tolerans
+        if tol == 0:
+            return v
+        return f"{v} ± {self.fmt(tol)}"
+
     def get_point_rules(self):
         def text_of(block):
             return block.Value if block is not None else ""
@@ -367,6 +423,7 @@ class Deep_test:
             "ref": self.parse_point_list(text_of(self.refPoints), "Referans Noktalar"),
             "plain": self.parse_point_list(text_of(self.plainPoints), "Toleranssız Noktalar"),
             "tol": self.parse_tol_overrides(text_of(self.tolOverrides)),
+            "radius": self.parse_radius_values(text_of(self.radiusValues)),
             "default": self.double_value(self.tolerance, 1.5),
         }
 
@@ -394,12 +451,23 @@ class Deep_test:
         table = NXOpen.TaggedObjectManager.GetTaggedObject(tabnote)
         return table, tabnote
 
-    def set_cell(self, table, tabnote, row, col, text):
-        # Satır/sütun numarasıyla hücreyi bulup yazar (0'dan başlar)
+    def cell_tag(self, tabnote, row, col):
         row_tag = self.ufs.Tabnot.AskNthRow(tabnote, row)
         col_tag = self.ufs.Tabnot.AskNthColumn(tabnote, col)
-        cell_tag = self.ufs.Tabnot.AskCellAtRowCol(row_tag, col_tag)
-        cell = NXOpen.TaggedObjectManager.GetTaggedObject(cell_tag)
+        return self.ufs.Tabnot.AskCellAtRowCol(row_tag, col_tag)
+
+    def merge_cells(self, tabnote, row1, col1, row2, col2):
+        # (row1,col1)'den (row2,col2)'ye kadar olan hücreleri birleştirir
+        try:
+            self.ufs.Tabnot.MergeCells(self.cell_tag(tabnote, row1, col1),
+                                       self.cell_tag(tabnote, row2, col2))
+            return True
+        except Exception:
+            return False
+
+    def set_cell(self, table, tabnote, row, col, text):
+        # Satır/sütun numarasıyla hücreyi bulup yazar (0'dan başlar)
+        cell = NXOpen.TaggedObjectManager.GetTaggedObject(self.cell_tag(tabnote, row, col))
         table.EditCellText(cell, text)
 
     def get_table_origin(self):
@@ -538,9 +606,9 @@ class Deep_test:
             draftingNoteBuilder1.VerticalText = False
 
             text1 = [None] * 1
-            text1[0] = f"{index}"
+            text1[0] = f"P{index}"
             draftingNoteBuilder1.Text.TextBlock.SetText(text1)
-            draftingNoteBuilder1.Style.LetteringStyle.GeneralTextSize = 10.0
+            draftingNoteBuilder1.Style.LetteringStyle.GeneralTextSize = NOTE_TEXT_SIZE
             draftingNoteBuilder1.Origin.Anchor = NXOpen.Annotations.OriginBuilder.AlignmentPosition.MidCenter
 
             leaderData1 = self.workPart.Annotations.CreateLeaderData()
@@ -608,11 +676,6 @@ class Deep_test:
 
                 #pointlere 1, 2, 3... sıra notları atma
                 if notes_on:
-                    # Teşhis: noktanın mutlak koordinatı ve sheet'te düştüğü yer
-                    dp = self.model_to_drawing(note_view, original_coords)
-                    listing_window.WriteLine("  [numara] P{:<3} mutlak ({}, {}, {}) -> sheet ({}, {})".format(
-                        index, self.fmt(original_coords.X), self.fmt(original_coords.Y),
-                        self.fmt(original_coords.Z), self.fmt(dp.X), self.fmt(dp.Y)))
                     # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo değerleri için
                     self.point_note(index, original_coords, note_view, note_offset, note_offset)  #Point Note 1 2 3
 
@@ -639,9 +702,8 @@ class Deep_test:
                             radius = 0.00
 
                 # Formatla ve yazdır: Point, X, Y, Z, R
-                listing_window.WriteLine("{:<5} {:^10.2f} {:^10.2f} {:^10.2f} {:^10.2f}".format(
-                    index, x, y, z, radius
-                ).replace(".",","))
+                listing_window.WriteLine("{:<5} {:^10} {:^10} {:^10} {:^16}".format(
+                    index, self.fmt(x), self.fmt(y), self.fmt(z), self.radius_text(index, rules)))
 
 
                 if index == 1:
@@ -679,7 +741,7 @@ class Deep_test:
                 point_count = selected_items
                 colums = 5
                 rows = point_count + 2
-                if rows <= 4:
+                if rows <= 4 and not rules["radius"]:
                     colums = 4
 
                 # Tablo düzeni (satır, sütun), 0'dan başlar:
@@ -707,6 +769,9 @@ class Deep_test:
                 table1, tabnote = self.get_table_of_section(nXObject1)
 
                 self.set_cell(table1, tabnote, 0, 0, "KOORDINAT TABLOSU TEMEL ÖLÇÜ /\nCoordinate Table Basic Dimensions")
+                # Başlık satırını tüm sütunlar boyunca birleştir (olmazsa tablo yine çizilir)
+                if not self.merge_cells(tabnote, 0, 0, 0, colums - 1):
+                    listing_window.WriteLine("Uyarı: başlık hücreleri birleştirilemedi.")
                 self.set_cell(table1, tabnote, 1, 0, "NOKTA / \npoint")
                 self.set_cell(table1, tabnote, 1, 1, "X \n " + tol_text)
                 self.set_cell(table1, tabnote, 1, 2, "Y \n " + tol_text)
@@ -756,7 +821,7 @@ class Deep_test:
                     self.set_cell(table1, tabnote, row, 2, self.cell_text(index, y, rules))
                     self.set_cell(table1, tabnote, row, 3, self.cell_text(index, z, rules))
                     if colums == 5:
-                        self.set_cell(table1, tabnote, row, 4, f"{radius:.2f}".replace(".", ","))
+                        self.set_cell(table1, tabnote, row, 4, self.radius_text(index, rules))
 
         except Exception as ex:
             # Yarım kalan numara/tabloyu sil: işlem başlamadan önceki hale dön

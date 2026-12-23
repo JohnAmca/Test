@@ -71,6 +71,12 @@
 # v1.9.1 2026-12-23 Fit Methods ayrıca tablo yazıldıktan sonra her hücreye
 #                   journal'daki yöntemle (CreateTableEditSettingsBuilder)
 #                   uygulanıyor; ayar kesin oturuyor.
+# v1.9.2 2026-12-23 Dialog'daki sürüm etiketi bir önceki sürümü gösteriyordu
+#                   (NX "Retain Value" eski değeri geri yüklüyordu). Etiket artık
+#                   dialogShown_cb'de de yazılıyor; DLX'te string0 için
+#                   Retain Value kapatıldı.
+# v1.9.3 2026-12-23 Tablo başlığı: "KOORDINAT TABLOSU / Coordinate Table"
+#                   (eski: "... TEMEL ÖLÇÜ / ... Basic Dimensions"). TABLE_TITLE.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -84,10 +90,13 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.9.1"
+VERSION = "v1.9.3"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
+
+# Tablonun başlığı (\n = alt satır)
+TABLE_TITLE = "KOORDINAT TABLOSU /\nCoordinate Table"
 
 # Tablo hücrelerinin sığdırma yöntemi (NX: Cell Settings > Fit Methods)
 # Journal'da kaydedilen: AutoSizeRow + AutoSizeText
@@ -171,6 +180,10 @@ class Deep_test:
 
     def dialogShown_cb(self):
         try:
+            # Sürüm etiketi burada da yazılır: NX, "Retain Value" açık alanlara
+            # bir önceki çalıştırmanın değerini initialize_cb'den SONRA geri yüklüyor
+            if self.string0 is not None:
+                self.string0.Value = VERSION
             # Tree List ancak dialog göründükten sonra düzenlenebilir
             self.setup_point_list()
             self.refresh_point_list()
@@ -809,7 +822,7 @@ class Deep_test:
                 # Az önce oluşturulan tabloyu doğrudan al (ENTITY numarası tahmini yok)
                 table1, tabnote = self.get_table_of_section(nXObject1)
 
-                self.set_cell(table1, tabnote, 0, 0, "KOORDINAT TABLOSU TEMEL ÖLÇÜ /\nCoordinate Table Basic Dimensions")
+                self.set_cell(table1, tabnote, 0, 0, TABLE_TITLE)
                 # Başlık satırını tüm sütunlar boyunca birleştir (olmazsa tablo yine çizilir)
                 if not self.merge_cells(tabnote, 0, 0, 0, colums - 1):
                     listing_window.WriteLine("Uyarı: başlık hücreleri birleştirilemedi.")

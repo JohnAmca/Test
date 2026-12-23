@@ -65,6 +65,12 @@
 #                   Tolerans yazılmazsa genel tolerans, ±0 → toleranssız,
 #                   parantez → referans. Listede ve listing'de R görünüyor.
 #                   (Otomatik radius hesabı kullanılmıyor.)
+# v1.9 2026-12-23   Tablo hücrelerine Fit Methods uygulanıyor (journal'dan):
+#                   AutoSizeRow + AutoSizeText → yazı alt satıra kaymadan
+#                   hücreye sığar. TABLE_FIT_METHODS ile değiştirilebilir.
+# v1.9.1 2026-12-23 Fit Methods ayrıca tablo yazıldıktan sonra her hücreye
+#                   journal'daki yöntemle (CreateTableEditSettingsBuilder)
+#                   uygulanıyor; ayar kesin oturuyor.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -78,10 +84,15 @@ import NXOpen.Drawings
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.8"
+VERSION = "v1.9.1"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
+
+# Tablo hücrelerinin sığdırma yöntemi (NX: Cell Settings > Fit Methods)
+# Journal'da kaydedilen: AutoSizeRow + AutoSizeText
+# Yazı boyu sabit kalsın, sütun genişlesin istersen: ["AutoSizeRow", "AutoSizeColumn"]
+TABLE_FIT_METHODS = ["AutoSizeRow", "AutoSizeText"]
 
 # .dlx dosyasının adı (bu .py ile AYNI klasörde olmalı)
 DLX_NAME = "tube_c.dlx"
@@ -465,6 +476,29 @@ class Deep_test:
         except Exception:
             return False
 
+    def apply_fit_methods(self, tabnote, rows, cols):
+        # NX journal'ındaki yöntem: her hücre için TableEditSettingsBuilder
+        fit_type = NXOpen.Annotations.TableCellStyleBuilder.FitMethodType
+        methods = [getattr(fit_type, name) for name in TABLE_FIT_METHODS]
+        done, failed = set(), 0
+        for r in range(rows):
+            for c in range(cols):
+                try:
+                    tag = self.cell_tag(tabnote, r, c)
+                    if tag in done:          # birleştirilmiş hücre: bir kez yeter
+                        continue
+                    done.add(tag)
+                    cell = NXOpen.TaggedObjectManager.GetTaggedObject(tag)
+                    builder = self.workPart.SettingsManager.CreateTableEditSettingsBuilder([cell])
+                    try:
+                        builder.TableCell.SetFitMethods(methods)
+                        builder.Commit()
+                    finally:
+                        builder.Destroy()
+                except Exception:
+                    failed += 1
+        return failed
+
     def set_cell(self, table, tabnote, row, col, text):
         # Satır/sütun numarasıyla hücreyi bulup yazar (0'dan başlar)
         cell = NXOpen.TaggedObjectManager.GetTaggedObject(self.cell_tag(tabnote, row, col))
@@ -736,6 +770,13 @@ class Deep_test:
 
                 tableSectionBuilder1 = self.workPart.Annotations.TableSections.CreateTableSectionBuilder(NXOpen.Annotations.TableSection.Null)
                 tableSectionBuilder1.Style.TableCellStyle.TextAlignment = NXOpen.Annotations.TableCellStyleBuilder.TextAlignmentType.MidCenter
+                # Hücreler yazıya göre sığsın (wrap yok)
+                try:
+                    fit_type = NXOpen.Annotations.TableCellStyleBuilder.FitMethodType
+                    tableSectionBuilder1.Style.TableCellStyle.SetFitMethods(
+                        [getattr(fit_type, name) for name in TABLE_FIT_METHODS])
+                except Exception as fit_ex:
+                    listing_window.WriteLine("Uyarı: hücre sığdırma ayarı uygulanamadı: " + str(fit_ex))
 
                 tol_text = "±" + f"{self.double_value(self.tolerance, 1.5):.2f}".replace(".", ",")
                 point_count = selected_items
@@ -822,6 +863,12 @@ class Deep_test:
                     self.set_cell(table1, tabnote, row, 3, self.cell_text(index, z, rules))
                     if colums == 5:
                         self.set_cell(table1, tabnote, row, 4, self.radius_text(index, rules))
+
+            # Tablo yazıldıktan sonra her hücreye Fit Methods uygula (journal yöntemi)
+            if self.toggle0.Value == True:
+                failed = self.apply_fit_methods(tabnote, rows, colums)
+                if failed:
+                    listing_window.WriteLine(f"Uyarı: {failed} hücreye sığdırma ayarı uygulanamadı.")
 
         except Exception as ex:
             # Yarım kalan numara/tabloyu sil: işlem başlamadan önceki hale dön

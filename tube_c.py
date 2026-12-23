@@ -1,0 +1,771 @@
+# =====================================================================
+# tube_c.py - NX Open tube point koordinat tablosu
+# ---------------------------------------------------------------------
+# REVİZYON GEÇMİŞİ
+# Rev  Tarih        Açıklama
+# v1.0 2026-12-14   Görsellerden aktarılan orijinal kod (563 satır).
+#                   DLX yolu yer tutucu ile değiştirildi.
+# v1.1 2026-12-22   point_note: not konumu düzeltildi.
+#                   - Nota CSYS'ye dönüştürülmüş değil, mutlak koordinat gidiyor.
+#                   - Yeni get_drafting_view(): açık sheet'teki view'u bulur.
+#                   - Yeni model_to_drawing(): 3D model noktasını sheet'e çevirir
+#                     (ufs.View.MapModelToDrawing).
+#                   - Sabit leader noktaları (100,100,100)/(10,0,0) kaldırıldı.
+#                   - print_transformed_points_table: point_note çağrısı güncellendi.
+#                   NX'te test edildi, düzgün çalışıyor.
+# v1.2 2026-12-22   Kullanılmayan point_note2 fonksiyonu silindi.
+#                   (İçindeki kullanılmayan yorum/string bloğu da gitti.)
+# v1.3 2026-12-22   DLX dosya yolu artık elle yazılmıyor: .py dosyasının
+#                   bulunduğu klasörde DLX_NAME adlı dosyayı kendisi bulur.
+#                   Dosya adı sabit: Deep_test_short.py (sürüm adı yok).
+# v1.4 2026-12-22   Dialog geliştirmeleri (yeni DLX blokları gerekir, yoksa
+#                   kod eski davranışla çalışır):
+#                   - pointList (Tree List): seçilen noktaların önizlemesi
+#                   - autoSortToggle: ilk noktadan başlayıp en yakına göre sıralama
+#                   - noteToggle: numaralar tablodan ayrı açılıp kapanır
+#                   - tablePoint: tablo konumu seçilebilir (sabit -300,-20 yerine)
+#                   - tolerance / noteOffset: tolerans ve numara ofseti dialog'dan
+#                   - Nokta olmayan seçimler otomatik atlanır
+#                   - string0 sürüm etiketi koddan doluyor (VERSION)
+#                   - update_cb'deki "block == block ==" hatası giderildi
+# v1.4.1 2026-12-22 pointList hatası düzeltildi: "Second parameter is invalid,
+#                   found NoneType". InsertNode'a None yerine Node.Null veriliyor.
+#                   Liste hata verirse kapanıyor, ana iş durmuyor.
+#                   pointList artık List Box bloğu da olabilir (aynı API adı).
+# v1.4.2 2026-12-22 "operation ... during construction or destruction of the tree"
+#                   hatası düzeltildi: Tree List sütunları initialize_cb yerine
+#                   dialogShown_cb'de ekleniyor. Satır ekleme iki yolla deneniyor.
+# v1.5 2026-12-22   Sağlamlık:
+#                   - Tablo hücreleri artık "ENTITY 218 ..." numarası tahminiyle
+#                     değil, oluşturulan tablonun satır/sütun numarasıyla bulunuyor
+#                     (ufs.Tabnot). Çizimde başka tablolar olsa da doğru hücre.
+#                   - Tüm işlem tek undo noktasına bağlı; hata olursa numaralar
+#                     ve tablo otomatik geri alınıyor, tek hata mesajı çıkıyor.
+#                   - point_note hatayı yutmuyor, üste iletiyor.
+# v1.6 2026-12-23   Dosya adları: tube_c.py / tube_c.dlx (eski: Deep_test_short).
+#                   Nokta bazında hücre biçimi (3 yeni String bloğu):
+#                   - refPoints  : referans noktalar  → (160,03)
+#                   - plainPoints: toleranssız noktalar → 160,03
+#                   - tolOverrides: özel tolerans → "11=0,5" → 160,03 ± 0,50
+#                   - Diğer tüm noktalar genel toleransla → 160,03 ± 1,50
+#                   Listeye "Tip" sütunu eklendi.
+#                   noteView (String): numaraların konacağı view adı (boş = ilk
+#                   view). Listing penceresi kullanılan view'u ve ölçeğini,
+#                   sheet'teki tüm view adlarını yazar.
+# =====================================================================
+
+import NXOpen.BlockStyler
+import math
+import os
+import re
+import sys
+import NXOpen
+import NXOpen.Annotations
+import NXOpen.Drawings
+import NXOpen.UF
+
+# Sürüm (dialog'daki string0 alanında görünür)
+VERSION = "v1.6"
+
+# .dlx dosyasının adı (bu .py ile AYNI klasörde olmalı)
+DLX_NAME = "tube_c.dlx"
+
+def script_folder():
+    # Bu .py dosyasının bulunduğu klasör
+    try:
+        return os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        return os.path.dirname(os.path.abspath(sys.argv[0]))
+
+class Deep_test:
+    # static class members
+    theSession = None
+    theUI = None
+
+    def __init__(self):
+        try:
+            self.theSession = NXOpen.Session.GetSession() #type: NXOpen.Session
+            self.theUI = NXOpen.UI.GetUI()
+            self.ufs = NXOpen.UF.UFSession.GetUFSession()
+            self.theDlxFileName = os.path.join(script_folder(), DLX_NAME)
+            if not os.path.isfile(self.theDlxFileName):
+                raise Exception("DLX dosyası bulunamadı:\n" + self.theDlxFileName +
+                                "\n.dlx dosyasını .py ile aynı klasöre koyun veya DLX_NAME'i düzeltin.")
+            self.theDialog = self.theUI.CreateDialog(self.theDlxFileName)
+            self.theDialog.AddApplyHandler(self.apply_cb)
+            self.theDialog.AddOkHandler(self.ok_cb)
+            self.theDialog.AddUpdateHandler(self.update_cb)
+            self.theDialog.AddInitializeHandler(self.initialize_cb)
+            self.theDialog.AddDialogShownHandler(self.dialogShown_cb)
+            self.workPart = self.theSession.Parts.Work
+
+        except Exception as ex:
+
+            raise ex
+
+    def Show(self):
+        try:
+            self.theDialog.Show()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+    def Dispose(self):
+        if self.theDialog != None:
+            self.theDialog.Dispose()
+            self.theDialog = None
+
+    def initialize_cb(self):
+        try:
+            top = self.theDialog.TopBlock
+            self.coord_system0 = top.FindBlock("coord_system0")
+            self.PointSelection = top.FindBlock("PointSelection")
+            self.toggle0 = top.FindBlock("toggle0")          # Koordinat tablosu
+            self.string0 = top.FindBlock("string0")          # Sürüm etiketi (salt okunur)
+            # v1.4 ile eklenen bloklar (DLX'te yoksa None kalır, kod yine çalışır)
+            self.noteToggle = self.find_optional("noteToggle")
+            self.autoSortToggle = self.find_optional("autoSortToggle")
+            self.pointList = self.find_optional("pointList")
+            self.tablePoint = self.find_optional("tablePoint")
+            self.tolerance = self.find_optional("tolerance")
+            self.noteOffset = self.find_optional("noteOffset")
+            self.refPoints = self.find_optional("refPoints")
+            self.plainPoints = self.find_optional("plainPoints")
+            self.tolOverrides = self.find_optional("tolOverrides")
+            self.noteView = self.find_optional("noteView")
+
+            if self.string0 is not None:
+                self.string0.Value = VERSION
+            self.list_ready = False  # Tree List sütunları dialogShown_cb'de eklenir
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+    def dialogShown_cb(self):
+        try:
+            # Tree List ancak dialog göründükten sonra düzenlenebilir
+            self.setup_point_list()
+            self.refresh_point_list()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+    def apply_cb(self):
+        errorCode = 0
+        try:
+            selected_points = self.get_ordered_points()
+
+            selected_coord_system = self.coord_system0.GetSelectedObjects()
+
+            if selected_points and selected_coord_system:
+                # Koordinat sistemini al
+                coord_system = selected_coord_system[0]
+                origin = coord_system.Origin
+                orientation = coord_system.Orientation
+
+                # Noktaların koordinatlarını koordinat sistemine göre dönüştür
+                self.print_transformed_points_table(selected_points, origin, orientation)
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            errorCode = 1
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return errorCode
+
+    def update_cb(self, block):
+        try:
+            # Nokta seçimi, CSYS veya sıralama değişince listeyi yenile
+            if block in (self.coord_system0, self.PointSelection, self.autoSortToggle,
+                         self.refPoints, self.plainPoints, self.tolOverrides, self.tolerance):
+                self.refresh_point_list()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return 0
+
+    # ------------------------------------------------------------------
+    # v1.4 yardımcı fonksiyonlar
+    # ------------------------------------------------------------------
+    def find_optional(self, block_id):
+        # DLX'te olmayan blok için hata vermez, None döner
+        try:
+            return self.theDialog.TopBlock.FindBlock(block_id)
+        except Exception:
+            return None
+
+    def toggle_value(self, block, default):
+        return block.Value if block is not None else default
+
+    def double_value(self, block, default):
+        return block.Value if block is not None else default
+
+    def get_csys(self):
+        sel = self.coord_system0.GetSelectedObjects()
+        if sel:
+            return sel[0].Origin, sel[0].Orientation
+        return None, None
+
+    def get_ordered_points(self):
+        # Sadece nokta olan nesneleri al (Coordinates özelliği olmayanları atla)
+        objs = []
+        for o in self.PointSelection.GetSelectedObjects():
+            try:
+                o.Coordinates
+                objs.append(o)
+            except Exception:
+                pass
+        if self.toggle_value(self.autoSortToggle, False) and len(objs) > 2:
+            objs = self.sort_nearest(objs)
+        return objs
+
+    @staticmethod
+    def sort_nearest(objs):
+        # İlk seçilen nokta başlangıç; her adımda en yakın noktaya geçer
+        ordered = [objs[0]]
+        rest = list(objs[1:])
+        while rest:
+            last = ordered[-1].Coordinates
+            nxt = min(rest, key=lambda o: (o.Coordinates.X - last.X) ** 2 +
+                                          (o.Coordinates.Y - last.Y) ** 2 +
+                                          (o.Coordinates.Z - last.Z) ** 2)
+            ordered.append(nxt)
+            rest.remove(nxt)
+        return ordered
+
+    @staticmethod
+    def fmt(val):
+        v = round(val, 2)
+        if v == 0.0:
+            v = 0.0  # -0.00 → 0.00
+        return f"{v:.2f}".replace(".", ",")
+
+    def setup_point_list(self):
+        if self.pointList is None or self.list_ready:
+            return
+        if not hasattr(self.pointList, "SetListItems"):  # Tree List ise sütun ekle
+            for i, title in enumerate(["No", "X", "Y", "Z", "Tip"]):
+                self.pointList.InsertColumn(i, title, 70 if i in (0, 4) else 90)
+        self.list_ready = True
+
+    def refresh_point_list(self):
+        if self.pointList is None or not getattr(self, "list_ready", False):
+            return
+        try:
+            origin, orientation = self.get_csys()
+            try:
+                rules = self.get_point_rules()
+            except Exception:
+                rules = None  # yazım hatası varsa önizlemede "?" göster
+            rows = []
+            for i, p in enumerate(self.get_ordered_points(), start=1):
+                c = p.Coordinates
+                if origin is not None:
+                    c = self.transform_point(c, origin, orientation)
+                if rules is None:
+                    tip = "?"
+                else:
+                    kind, tol = self.point_kind(i, rules)
+                    tip = {"ref": "Ref", "plain": "-"}.get(kind) or ("±" + self.fmt(tol))
+                rows.append((f"P{i}", self.fmt(c.X), self.fmt(c.Y), self.fmt(c.Z), tip))
+
+            t = self.pointList
+            if hasattr(t, "SetListItems"):
+                # List Box bloğu kullanılıyorsa: tek sütun, hizalı metin
+                t.SetListItems(["{:<5}{:>10}{:>10}{:>10}{:>8}".format(*r) for r in rows])
+                return
+
+            # Tree List bloğu
+            node = t.RootNode
+            while node is not None:
+                nxt = node.NextSiblingNode
+                t.DeleteNode(node)
+                node = nxt
+            opt = NXOpen.BlockStyler.Tree.NodeInsertOption.Last
+            for r in rows:
+                node = t.CreateNode(r[0])
+                self.insert_root_node(t, node, opt)
+                for col in (1, 2, 3, 4):
+                    node.SetColumnDisplayText(col, r[col])
+        except Exception as ex:
+            # Liste çalışmazsa ana işi engellemesin: listeyi kapat, bir kez uyar
+            self.pointList = None
+            self.theUI.NXMessageBox.Show("Nokta Listesi", NXOpen.NXMessageBox.DialogType.Warning,
+                "Nokta listesi gösterilemiyor, liste kapatıldı.\n"
+                "Tablo ve numaralar normal çalışmaya devam eder.\n\nHata: " + str(ex))
+
+    def insert_root_node(self, t, node, opt):
+        # Üst seviyeye satır ekler. "Boş node" NX sürümüne göre farklı yazılıyor,
+        # çalışan ilk yöntem hatırlanır.
+        if getattr(self, "_insert_way", None) is not None:
+            return self._insert_way(t, node, opt)
+        ways = []
+        null_node = getattr(NXOpen.BlockStyler.Node, "Null", None)
+        if null_node is not None:
+            ways.append(lambda t, n, o: t.InsertNode(n, null_node, null_node, o))
+        ways.append(lambda t, n, o: t.InsertNode(n, None, None, o))
+        last_err = None
+        for way in ways:
+            try:
+                way(t, node, opt)
+                self._insert_way = way
+                return
+            except Exception as ex:
+                last_err = ex
+        raise last_err
+
+    # ------------------------------------------------------------------
+    # v1.6 Referans / toleranslı / toleranssız hücre biçimi
+    # ------------------------------------------------------------------
+    @staticmethod
+    def parse_point_list(text, field_name):
+        # "2, 10" veya "3-9" gibi yazımları nokta numarası kümesine çevirir
+        nums = set()
+        for tok in re.split(r"[,;\s]+", (text or "").strip()):
+            if not tok:
+                continue
+            tok = tok.upper().lstrip("P")
+            try:
+                if "-" in tok:
+                    a, b = tok.split("-", 1)
+                    nums.update(range(int(a), int(b.lstrip("P")) + 1))
+                else:
+                    nums.add(int(tok))
+            except ValueError:
+                raise Exception(f"'{field_name}' alanında anlaşılmayan değer: '{tok}'\n"
+                                "Örnek yazım: 2, 10  veya  3-9")
+        return nums
+
+    @classmethod
+    def parse_tol_overrides(cls, text):
+        # "11=0,5; 12-14=0,3" → {11: 0.5, 12: 0.3, 13: 0.3, 14: 0.3}
+        result = {}
+        for tok in re.split(r"[;\s]+", (text or "").strip()):
+            if not tok:
+                continue
+            if "=" not in tok:
+                raise Exception(f"'Özel Tolerans' alanında '=' eksik: '{tok}'\n"
+                                "Örnek yazım: 11=0,5; 12-14=0,3")
+            pts, val = tok.split("=", 1)
+            try:
+                tol = float(val.replace(",", "."))
+            except ValueError:
+                raise Exception(f"'Özel Tolerans' alanında geçersiz tolerans: '{val}'")
+            for n in cls.parse_point_list(pts, "Özel Tolerans"):
+                result[n] = tol
+        return result
+
+    def get_point_rules(self):
+        def text_of(block):
+            return block.Value if block is not None else ""
+        return {
+            "ref": self.parse_point_list(text_of(self.refPoints), "Referans Noktalar"),
+            "plain": self.parse_point_list(text_of(self.plainPoints), "Toleranssız Noktalar"),
+            "tol": self.parse_tol_overrides(text_of(self.tolOverrides)),
+            "default": self.double_value(self.tolerance, 1.5),
+        }
+
+    @staticmethod
+    def point_kind(index, rules):
+        # Öncelik: referans > toleranssız > özel tolerans > genel tolerans
+        if index in rules["ref"]:
+            return "ref", None
+        if index in rules["plain"]:
+            return "plain", None
+        return "tol", rules["tol"].get(index, rules["default"])
+
+    def cell_text(self, index, value, rules):
+        v = self.fmt(value)
+        kind, tol = self.point_kind(index, rules)
+        if kind == "ref":
+            return f"({v})"
+        if kind == "plain":
+            return v
+        return f"{v} ± {self.fmt(tol)}"
+
+    def get_table_of_section(self, section):
+        # Tablo bölümünden (TableSection) tablonun kendisini bulur
+        tabnote = self.ufs.Tabnot.AskTabularNoteOfSection(section.Tag)
+        table = NXOpen.TaggedObjectManager.GetTaggedObject(tabnote)
+        return table, tabnote
+
+    def set_cell(self, table, tabnote, row, col, text):
+        # Satır/sütun numarasıyla hücreyi bulup yazar (0'dan başlar)
+        row_tag = self.ufs.Tabnot.AskNthRow(tabnote, row)
+        col_tag = self.ufs.Tabnot.AskNthColumn(tabnote, col)
+        cell_tag = self.ufs.Tabnot.AskCellAtRowCol(row_tag, col_tag)
+        cell = NXOpen.TaggedObjectManager.GetTaggedObject(cell_tag)
+        table.EditCellText(cell, text)
+
+    def get_table_origin(self):
+        # Tablo konumu seçildiyse onu, seçilmediyse eski sabit konumu kullan
+        if self.tablePoint is not None:
+            p = self.tablePoint.Point
+            if abs(p.X) + abs(p.Y) + abs(p.Z) > 1e-9:
+                return NXOpen.Point3d(p.X, p.Y, 0.0)
+        return NXOpen.Point3d(-300.0, -20.0, 0.0)
+
+    def ok_cb(self):
+        errorCode = 0
+        try:
+            # Apply işlemini çağır
+            errorCode = self.apply_cb()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            errorCode = 1
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return errorCode
+
+    def calculate_radius_from_tangent_lines(self, A, B, C):
+        try:
+            # Koordinatlar
+            x1, y1, z1 = A.Coordinates.X, A.Coordinates.Y, A.Coordinates.Z #A
+            x2, y2, z2 = B.Coordinates.X, B.Coordinates.Y, B.Coordinates.Z #B
+            x3, y3, z3 = C.Coordinates.X, C.Coordinates.Y, C.Coordinates.Z #C
+
+            # d1 = C - A
+
+            d1 = [x3 - x1, y3 - y1, z3 - z1]
+            d1x, d1y, d1z = d1[0], d1[1], d1[2]
+
+            # d = |C - A| / 2
+            d = ((d1x**2 + d1y**2 + d1z**2)**0.5) / 2
+
+            # D = (A + C) / 2
+            D = [(x1 + x3)/2,(y1 + y3)/2,(z1 + z3) / 2]
+
+            # e1 = D - B
+            e1 = [D[0] - x2, D[1] - y2, D[2] - z2]
+            e1x, e1y, e1z = e1[0], e1[1], e1[2]
+
+            # e = |D - B|
+            e = (e1x**2 + e1y**2 + e1z**2)**0.5
+
+            #f = sqrt(d^2 + e^2)
+            f = (d**2 + e**2)**0.5
+
+            #r = f * d / e
+            r = f * d / e
+
+            return round(r, 4)
+
+
+        except Exception as ex:
+            self.theUI.NXMessageBox.Show("Hata", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+            return None
+
+
+    # Note'ların konacağı drafting view'u bulur
+    def sheet_view_names(self):
+        try:
+            return [v.Name for v in self.workPart.DrawingSheets.CurrentDrawingSheet.GetDraftingViews()]
+        except Exception:
+            return []
+
+    @staticmethod
+    def view_scale_text(view):
+        try:
+            sc = view.Style.General.Scale
+            return f" (ölçek {sc:g})"
+        except Exception:
+            return ""
+
+    def get_drafting_view(self, view_name=None):
+        sheet = self.workPart.DrawingSheets.CurrentDrawingSheet
+        if sheet is None:
+            raise Exception("Açık bir drawing sheet yok. Önce Drafting'de sheet'i açın.")
+        views = sheet.GetDraftingViews()
+        if not views:
+            raise Exception("Sheet üzerinde view bulunamadı.")
+        if view_name:
+            for v in views:
+                if v.Name.upper() == view_name.upper():
+                    return v
+            raise Exception(f"'{view_name}' isimli view bulunamadı.\n"
+                            "Sheet'teki view'lar: " + ", ".join(v.Name for v in views))
+        return views[0]  # isim verilmezse sheet'teki ilk view
+
+    # Mutlak model koordinatını (3D) drawing sheet koordinatına (2D) çevirir
+    def model_to_drawing(self, view, model_pt):
+        xy = self.ufs.View.MapModelToDrawing(view.Tag, [model_pt.X, model_pt.Y, model_pt.Z])
+        return NXOpen.Point3d(xy[0], xy[1], 0.0)
+
+    # Seçili pointlere draft ortamında 1, 2, 3... notlarını atar
+    # model_pt: noktanın MUTLAK koordinatı (point.Coordinates), CSYS'ye dönüştürülmüş değil
+    def point_note(self, index, model_pt, view, offset_x=8.0, offset_y=8.0):
+        try:
+            markId1 = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Point Note")
+
+            draw_pt = self.model_to_drawing(view, model_pt)  # noktanın sheet üzerindeki yeri
+
+            draftingNoteBuilder1 = self.workPart.Annotations.CreateDraftingNoteBuilder(NXOpen.Annotations.SimpleDraftingAid.Null)
+            draftingNoteBuilder1.TextAlignment = NXOpen.Annotations.DraftingNoteBuilder.TextAlign.Top
+            draftingNoteBuilder1.VerticalText = False
+
+            text1 = [None] * 1
+            text1[0] = f"{index}"
+            draftingNoteBuilder1.Text.TextBlock.SetText(text1)
+            draftingNoteBuilder1.Style.LetteringStyle.GeneralTextSize = 10.0
+            draftingNoteBuilder1.Origin.Anchor = NXOpen.Annotations.OriginBuilder.AlignmentPosition.MidCenter
+
+            leaderData1 = self.workPart.Annotations.CreateLeaderData()
+            leaderData1.StubSize = 6.0
+            leaderData1.Arrowhead = NXOpen.Annotations.LeaderData.ArrowheadType.FilledArrow
+            leaderData1.VerticalAttachment = NXOpen.Annotations.LeaderVerticalAttachment.Center
+            leaderData1.StubSide = NXOpen.Annotations.LeaderSide.Right  # Nottan çıkan ok konumu
+            draftingNoteBuilder1.Leader.Leaders.Append(leaderData1)
+
+            # Ok ucu: noktanın drawing üzerindeki yeri
+            leaderData1.Leader.SetValue(NXOpen.InferSnapType.SnapType.NotSet, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt)
+
+            # Not yazısı: noktanın biraz sağ-üstü
+            note_pt = NXOpen.Point3d(draw_pt.X + offset_x, draw_pt.Y + offset_y, 0.0)
+            draftingNoteBuilder1.Origin.Origin.SetValue(NXOpen.TaggedObject.Null, NXOpen.View.Null, note_pt)
+            draftingNoteBuilder1.Origin.SetInferRelativeToGeometry(False)
+
+            nXObject1 = draftingNoteBuilder1.Commit()
+            draftingNoteBuilder1.Destroy()
+
+            self.theSession.SetUndoMarkName(markId1, "Point Note")
+            return
+
+        except Exception as ex:
+            # Hata üstteki fonksiyona iletilir; orada tek mesaj gösterilip geri alınır
+            raise Exception(f"P{index} numarası yazılamadı: {ex}")
+
+    def print_transformed_points_table(self, selected_points, origin, orientation):
+        selected_items = 0
+        #tablo = False
+
+        # Tüm işlem için tek geri alma noktası: hata olursa buraya dönülür
+        undo_all = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Tüp Nokta Koordinat Tablosu")
+
+        try:
+            rules = self.get_point_rules()
+            listing_window = self.theSession.ListingWindow
+            listing_window.Open()
+            listing_window.WriteLine("Seçilen Noktaların Koordinat Sistemi Göre Koordinatları (Sıralı):")
+
+            # Tablo başlığını yazdır: Point, X, Y, Z, R
+            listing_window.WriteLine("{:<5} {:^10} {:^10} {:^10} {:^10}".format("Point", "X", "Y", "Z", "R"))
+            listing_window.WriteLine("-" * 45)
+
+
+            notes_on = self.toggle_value(self.noteToggle, self.toggle0.Value)
+            note_offset = self.double_value(self.noteOffset, 8.0)
+            note_view = None
+            if notes_on:
+                view_name = self.noteView.Value.strip() if self.noteView is not None else ""
+                note_view = self.get_drafting_view(view_name or None)
+                listing_window.WriteLine("Numaralar için kullanılan view: " + note_view.Name +
+                                         self.view_scale_text(note_view))
+                listing_window.WriteLine("Sheet'teki view'lar: " + ", ".join(self.sheet_view_names()))
+                listing_window.WriteLine("-" * 45)
+
+            for index, point in enumerate(selected_points, start=1):
+                selected_items = selected_items +1
+                # Noktanın koordinatlarını dönüştür
+                original_coords = point.Coordinates
+                transformed_coords = self.transform_point(original_coords, origin, orientation)
+
+                #pointlere 1, 2, 3... sıra notları atma
+                if notes_on:
+                    # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo değerleri için
+                    self.point_note(index, original_coords, note_view, note_offset, note_offset)  #Point Note 1 2 3
+
+
+                # Normalleştirme: -0.00 → 0.00, 2 ondalık basamağa yuvarla
+                def normalize_coord(val):
+                    rounded = round(val, 2)
+                    return 0.0 if rounded == 0.0 else rounded  # -0.0 → 0.0
+
+                x = normalize_coord(transformed_coords.X)
+                y = normalize_coord(transformed_coords.Y)
+                z = normalize_coord(transformed_coords.Z)
+
+                radius = 0.00
+                if index % 3 == 0 and index >= 3:
+                # 3. nokta: index-1 = 2. nokta, index+1 = 4. nokta
+                    if len(selected_points) >= index + 1:
+                        A = selected_points[index - 2]  # 2. nokta
+                        B = point                       # 3. nokta
+                        C = selected_points[index]      # 4. nokta
+
+                        #radius = self.calculate_radius_from_tangent_lines(A, B, C)
+                        if radius is None:
+                            radius = 0.00
+
+                # Formatla ve yazdır: Point, X, Y, Z, R
+                listing_window.WriteLine("{:<5} {:^10.2f} {:^10.2f} {:^10.2f} {:^10.2f}".format(
+                    index, x, y, z, radius
+                ).replace(".",","))
+
+
+                if index == 1:
+                    startxyz = [x, y, z]
+                    #listing_window.WriteLine(str(startxyz))
+
+                if index == len(selected_points):
+                    listing_window.WriteLine("-" * 45)
+                    endxyz = [x, y, z]
+                    #listing_window.WriteLine(str(endxyz))
+                    # endtoend1 = endxyz - startxyz
+
+                    endtoend1 = [endxyz[0] - startxyz[0], endxyz[1] - startxyz[1], endxyz[2] - startxyz[2]]
+                    #listing_window.WriteLine(str(endtoend1))
+                    endtoendx, endtoendy, endtoendz = endtoend1[0], endtoend1[1], endtoend1[2]
+
+                    # endtoend = |endxyz - startxyz|
+                    endtoend = ((endtoendx**2 + endtoendy**2 + endtoendz**2)**0.5)
+                    listing_window.WriteLine("{:<5}{:<10.2f}".format("End to End= ",endtoend).replace(".",","))
+
+                #listing_window.WriteLine(str(selected_items))
+
+
+                #if tablo == False:
+                    #self.theSession.ApplicationSwitchImmediate("UG_APP_DRAFTING") #Switch to Drafting
+
+            # Tablo oluşturma
+            if self.toggle0.Value == True:
+                markId1 = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Tabular Note")
+
+                tableSectionBuilder1 = self.workPart.Annotations.TableSections.CreateTableSectionBuilder(NXOpen.Annotations.TableSection.Null)
+                tableSectionBuilder1.Style.TableCellStyle.TextAlignment = NXOpen.Annotations.TableCellStyleBuilder.TextAlignmentType.MidCenter
+
+                tol_text = "±" + f"{self.double_value(self.tolerance, 1.5):.2f}".replace(".", ",")
+                point_count = selected_items
+                colums = 5
+                rows = point_count + 2
+                if rows <= 4:
+                    colums = 4
+
+                # Tablo düzeni (satır, sütun), 0'dan başlar:
+                #   satır 0: başlık, satır 1: sütun adları, satır 2..: noktalar
+                #   sütun 0: Nokta, 1: X, 2: Y, 3: Z, 4: R (sadece 5 sütunda)
+
+                tableSectionBuilder1.NumberOfRows = rows
+                tableSectionBuilder1.NumberOfColumns = colums
+
+                point1 = self.get_table_origin()
+                tableSectionBuilder1.Origin.Origin.SetValue(NXOpen.TaggedObject.Null, NXOpen.View.Null, point1)
+
+                nXObject1 = tableSectionBuilder1.Commit()
+
+                #objects1 = tableSectionBuilder1.GetCommittedObjects()
+
+                self.theSession.SetUndoMarkName(markId1, "Tabular Note")
+
+                self.theSession.SetUndoMarkVisibility(markId1, None, NXOpen.Session.MarkVisibility.Visible)
+
+                tableSectionBuilder1.Destroy()
+                markId1 = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Edit Cell")
+
+                # Az önce oluşturulan tabloyu doğrudan al (ENTITY numarası tahmini yok)
+                table1, tabnote = self.get_table_of_section(nXObject1)
+
+                self.set_cell(table1, tabnote, 0, 0, "KOORDINAT TABLOSU TEMEL ÖLÇÜ /\nCoordinate Table Basic Dimensions")
+                self.set_cell(table1, tabnote, 1, 0, "NOKTA / \npoint")
+                self.set_cell(table1, tabnote, 1, 1, "X \n " + tol_text)
+                self.set_cell(table1, tabnote, 1, 2, "Y \n " + tol_text)
+                self.set_cell(table1, tabnote, 1, 3, "Z \n " + tol_text)
+                if colums == 5:
+                    self.set_cell(table1, tabnote, 1, 4, "R")
+            # Tablo oluşturma son
+
+
+            for index, point in enumerate(selected_points, start=1):
+
+                selected_items = selected_items +1
+                # Noktanın koordinatlarını dönüştür
+                original_coords = point.Coordinates
+                transformed_coords = self.transform_point(original_coords, origin, orientation)
+
+                # Normalleştirme: -0.00 → 0.00, 2 ondalık basamağa yuvarla
+                def normalize_coord(val):
+                    rounded = round(val, 2)
+                    return 0.0 if rounded == 0.0 else rounded  # -0.0 → 0.0
+
+                x = normalize_coord(transformed_coords.X)
+                y = normalize_coord(transformed_coords.Y)
+                z = normalize_coord(transformed_coords.Z)
+
+                #x = transformed_coords.X
+                #y = transformed_coords.Y
+                #z = transformed_coords.Z
+
+
+                radius = 0.00
+                if index % 3 == 0 and index >= 3:
+                # 3. nokta: index-1 = 2. nokta, index+1 = 4. nokta
+                    if len(selected_points) >= index + 1:
+                        A = selected_points[index - 2]  # 2. nokta
+                        B = point                       # 3. nokta
+                        C = selected_points[index]      # 4. nokta
+
+                        #radius = self.calculate_radius_from_tangent_lines(A, B, C)
+                        if radius is None:
+                            radius = 0.00
+
+                if self.toggle0.Value == True:
+                    row = index + 1  # P1 → satır 2
+                    self.set_cell(table1, tabnote, row, 0, f"P{index}")
+                    self.set_cell(table1, tabnote, row, 1, self.cell_text(index, x, rules))
+                    self.set_cell(table1, tabnote, row, 2, self.cell_text(index, y, rules))
+                    self.set_cell(table1, tabnote, row, 3, self.cell_text(index, z, rules))
+                    if colums == 5:
+                        self.set_cell(table1, tabnote, row, 4, f"{radius:.2f}".replace(".", ","))
+
+        except Exception as ex:
+            # Yarım kalan numara/tabloyu sil: işlem başlamadan önceki hale dön
+            undo_msg = "Yapılan değişiklikler geri alındı."
+            try:
+                self.theSession.UndoToMark(undo_all, None)
+            except Exception:
+                undo_msg = "Otomatik geri alma yapılamadı, Ctrl+Z ile geri alabilirsiniz."
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error,
+                                         str(ex) + "\n\n" + undo_msg)
+
+
+    def transform_point(self, point, origin, orientation):
+        # Noktayı koordinat sistemine göre dönüştür
+        translated_point = NXOpen.Point3d(
+            point.X - origin.X,
+            point.Y - origin.Y,
+            point.Z - origin.Z
+        )
+
+        # Dönüşüm matrisini uygula
+        transformed_point = NXOpen.Point3d(
+            orientation.Element.Xx * translated_point.X + orientation.Element.Xy * translated_point.Y + orientation.Element.Xz * translated_point.Z,
+            orientation.Element.Yx * translated_point.X + orientation.Element.Yy * translated_point.Y + orientation.Element.Yz * translated_point.Z,
+            orientation.Element.Zx * translated_point.X + orientation.Element.Zy * translated_point.Y + orientation.Element.Zz * translated_point.Z
+        )
+
+        return transformed_point
+
+    def GetBlockProperties(self, blockID):
+        try:
+            return self.theDialog.GetBlockProperties(blockID)
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return None
+
+def main():
+    theDeep_test = None
+    try:
+        theDeep_test = Deep_test()
+        # The following method shows the dialog immediately
+        theDeep_test.Show()
+    except Exception as ex:
+        # ---- Enter your exception handling code here -----
+        NXOpen.UI.GetUI().NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+    finally:
+        if theDeep_test != None:
+            theDeep_test.Dispose()
+            theDeep_test = None
+
+if __name__ == '__main__':
+    main()

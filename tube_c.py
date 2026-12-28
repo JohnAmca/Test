@@ -355,6 +355,36 @@
 #                   - İki uzunluk da Listing'e yazılır. Eşitse yolun ilk çizilen ucu.
 #                   - Öncelik: sağ tık "use this point as P1" > ilk seçilen nokta/fitting
 #                     > uzun olan uç. CSYS elle seçildiyse P1 yine onun orijinidir.
+# v1.38 2026-12-28  P noktaları model üzerinde (DLX'e isteğe bağlı modelPoints toggle'ı):
+#                   - Toggle açıkken her P noktasına part'ta gerçek Point oluşturulur.
+#                     Adları TABLE_P1, TABLE_P2... İki sekmede de çalışır.
+#                   - Aynı yerde aynı adlı nokta varsa yenisi eklenmez; başka yerde
+#                     kalmış eski TABLE_P noktaları varsa UYARI (silinmez).
+#                   - DLX'te toggle yoksa hiçbir şey değişmez.
+# v1.39 2026-12-28  P noktaları her zaman modele eklenir (modelPoints toggle'ı kaldırıldı):
+#                   - P1, P2... numaraları bu noktalara bağlanır (leader'ın ucu Point
+#                     nesnesidir). Bağlanamayan numara eskisi gibi konumla atılır, UYARI.
+#                   Seçimsiz çalışmada fitting bulunamayıp tüpün ucu P1 oluyordu:
+#                   - Bir uçta fitting çıkmazsa part'lar tam yüklenip yeniden bakılır
+#                     (kısmen yüklü part'ta kenarlar okunamaz, eskiden sessizce atlanıyordu).
+#                   - Tek aday kaynak boşluğundan (1 mm) biraz uzaktaysa UYARI ile kullanılır.
+#                   - Yine bulunamazsa yakındaki parçalar ve sebepleri Listing'e yazılır.
+# v1.40 2026-12-28  Otomatik eklenen görünümün ayarları:
+#                   - Program çalışırken oluşan datum plane/axis'ler 61. layer'a alınır,
+#                     61. layer bu görünümde gizlenir (diğer görünümler ve model aynı).
+#                     X, Y, Z okları ve P noktaları 61'de olmadığı için görünür kalır.
+#                   - Smooth Edges: açık, düz çizgi, 0,25 mm; Show End Gaps ve Override
+#                     Angle Tolerance kapalı. Renk NX'in varsayılanı.
+#                   - Ayarlanamayan olursa resim yine oluşur, Listing'de UYARI.
+# v1.41 2026-12-28  Drawing part'ında önceden duran datum plane/axis'ler de 61. layer'a
+#                   alınır (ikinci sekme). Eskiden yalnız yeni oluşanlar taşınıyordu,
+#                   part'taki datum plane görünümde kalıyordu (NX'te görüldü).
+#                   - Taşınanların adı ve eski layer'ı Listing'e yazılır.
+# v1.42 2026-12-28  Layer'lar ayrıldı (iki sekmede de):
+#                   - P noktaları 61, datum plane/axis 71 (eskiden 61), TABLE_CSYS 81.
+#                   - Part'ta önceden varsa onlar da bu layer'lara taşınır.
+#                   - Görünümde 61 ve 81 görünür, 71 gizli. 61 veya 81 part'ta
+#                     kapalıysa görünür yapılır (yoksa nokta ve oklar çıkmaz).
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -365,10 +395,15 @@ import sys
 import NXOpen
 import NXOpen.Annotations
 import NXOpen.Drawings
+try:
+    import NXOpen.Layer
+    import NXOpen.Preferences
+except ImportError:
+    pass
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.37"
+VERSION = "v1.42"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -417,6 +452,10 @@ TABLE_FIT_METHODS = ["AutoSizeRow", "AutoSizeText"]
 AUTO_MARGIN = 35.0      # sheet kenarından boşluk (çerçeve payı netleşince değişecek)
 AUTO_GAP = 25.0         # tablo ile görünüm arası
 AUTO_BORDER = 35.0      # borunun çevresinde P numaraları için boşluk (görünüm çerçevesi)
+POINT_LAYER = 61        # modeldeki P noktaları (TABLE_P1...); görünür
+DATUM_LAYER = 71        # datum plane/axis'ler; eklenen görünümde gizlenir
+CSYS_LAYER = 81         # TABLE_CSYS (X, Y, Z okları); görünür
+SMOOTH_EDGE_WIDTH = "Three"     # Smooth Edges kalınlığı: One=0,13 Two=0,18 Three=0,25 Four=0,35 mm
 # Sheet dış ölçüleri, inç (genişlik, yükseklik)
 SHEET_SIZES = (("D", 34, 22), ("E", 44, 34), ("J1", 66, 34), ("J2", 88, 34), ("J3", 99, 34))
 
@@ -1867,10 +1906,19 @@ class Deep_test:
         lw.WriteLine("CSYS              : " + self.csys_text())
         if self.__dict__.get("_csys_saved"):
             lw.WriteLine("CSYS object       : " + self._csys_saved)
+        if self.__dict__.get("_points_text"):
+            lw.WriteLine("Model points      : " + self._points_text)
         if self.__dict__.get("_view_text"):
             lw.WriteLine("Tube view         : " + self._view_text)
+        for line in self.__dict__.get("_view_lines") or []:
+            lw.WriteLine(line)
         if notes_on and note_view is not None:
-            lw.WriteLine(f"Point numbers     : P1-P{count} created ({note_view.Name})")
+            loose = self.__dict__.get("_loose_notes") or []
+            lw.WriteLine(f"Point numbers     : P1-P{count} created ({note_view.Name})" +
+                         ("" if loose else ", attached to the model points"))
+            if loose:
+                lw.WriteLine("WARNING: Not attached to a model point: " +
+                             self.points_text([i for i, _ in loose]) + f" ({loose[0][1]})")
         else:
             lw.WriteLine("Point numbers     : off")
         if table_size:
@@ -1945,6 +1993,20 @@ class Deep_test:
     # Seçili pointlere draft ortamında 1, 2, 3... notlarını atar
     # model_pt: noktanın MUTLAK koordinatı (point.Coordinates), CSYS'ye dönüştürülmüş değil
     def point_note(self, index, model_pt, view, offset_x=8.0, offset_y=8.0, note_xy=None):
+        # Numarayı modeldeki TABLE_P noktasına bağlar; olmazsa sheet üzerindeki konuma koyar
+        point = (self.__dict__.get("_note_points") or {}).get(index)
+        if point is not None:
+            mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Point Note")
+            try:
+                return self.create_point_note(index, model_pt, view, offset_x, offset_y, note_xy, point)
+            except Exception as ex:
+                self.theSession.UndoToMark(mark, None)
+                self.__dict__.setdefault("_loose_notes", []).append((index, str(ex)))
+        else:
+            self.__dict__.setdefault("_loose_notes", []).append((index, "no model point"))
+        return self.create_point_note(index, model_pt, view, offset_x, offset_y, note_xy)
+
+    def create_point_note(self, index, model_pt, view, offset_x, offset_y, note_xy, point=None):
         try:
             markId1 = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Point Note")
 
@@ -1971,8 +2033,13 @@ class Deep_test:
                                     else NXOpen.Annotations.LeaderSide.Left)
             draftingNoteBuilder1.Leader.Leaders.Append(leaderData1)
 
-            # Ok ucu: noktanın drawing üzerindeki yeri
-            leaderData1.Leader.SetValue(NXOpen.InferSnapType.SnapType.NotSet, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt)
+            if point is not None:
+                # Ok ucu modeldeki Point nesnesine bağlı (görünüm + model koordinatı)
+                leaderData1.Leader.SetValue(NXOpen.InferSnapType.SnapType.Exist, point, view, point.Coordinates,
+                                            NXOpen.TaggedObject.Null, NXOpen.View.Null, NXOpen.Point3d(0.0, 0.0, 0.0))
+            else:
+                # Ok ucu: noktanın drawing üzerindeki yeri
+                leaderData1.Leader.SetValue(NXOpen.InferSnapType.SnapType.NotSet, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt)
 
             # Not yazısı: noktanın biraz sağ-üstü
             note_pt = NXOpen.Point3d(note_xy[0], note_xy[1], 0.0)
@@ -3486,6 +3553,7 @@ class Deep_test:
 
     # ---- v1.34 X, Y, Z okları: otomatik CSYS'nin part'a kaydedilmesi ----
     CSYS_NAME = "TABLE_CSYS"
+    POINT_NAME = "TABLE_P"          # modeldeki P noktalarının adı: TABLE_P1, TABLE_P2...
 
     def create_csys(self, p, axes):
         # Kalıcı CSYS (WCS > Save ile aynı tür nesne)
@@ -3531,6 +3599,10 @@ class Deep_test:
         extra = (f". WARNING: the part also contains {others} older {self.CSYS_NAME} at another position. "
                  "Delete it if its table is no longer used") if others else ""
         if same is not None:
+            try:
+                self.to_layer(same, CSYS_LAYER)
+            except Exception as ex:
+                self.log(f"[layer] {self.CSYS_NAME}: {ex}")
             return f"{self.CSYS_NAME} is already in the part (layer {same.Layer}), no new one was created" + extra
         # Sheet açıkken oluşturulan nesne modele değil sheet'e gider: kısa süre model görünümüne geç
         on_sheet = self.on_drawing()
@@ -3539,6 +3611,7 @@ class Deep_test:
                 self.ufs.Draw.SetDisplayState(1)
             cs = self.create_csys(auto["p"], axes)
             cs.SetName(self.CSYS_NAME)
+            self.to_layer(cs, CSYS_LAYER)
             text = f"{self.CSYS_NAME} created at P1 (layer {cs.Layer}). X, Y, Z arrows are shown in the views " \
                    "where this layer is visible" + extra
         except Exception as ex:
@@ -3596,6 +3669,60 @@ class Deep_test:
         except Exception:
             scale = (1.0, 1.0)
         return w, h, scale
+
+    def find_model_points(self):
+        # Part'taki TABLE_P1, TABLE_P2... noktaları: [(numara, (x, y, z), Point)]
+        found = []
+        try:
+            for pt in self.workPart.Points:
+                m = re.match(self.POINT_NAME + r"(\d+)$", str(pt.Name).upper())
+                if m:
+                    c = pt.Coordinates
+                    found.append((int(m.group(1)), (c.X, c.Y, c.Z), pt))
+        except Exception:
+            pass                     # okunamazsa yenisi oluşturulur
+        return found
+
+    def save_model_points(self, rows):
+        # P noktalarını modele Point olarak ekler; numaralar bunlara bağlanır (_note_points).
+        # Aynı yerde aynı adlı nokta varsa o kullanılır. Dönüş: özet için metin
+        self._note_points = {}
+        want = [(i, tuple(self._v(r["abs"]))) for i, r in enumerate(rows, 1)]
+        same = lambda a, b: a[0] == b[0] and self._dist(a[1], b[1]) <= 0.01
+        have = self.find_model_points()
+        others = sum(1 for h in have if not any(same(h, w) for w in want))
+        for w in want:
+            old = next((h[2] for h in have if same(h, w)), None)
+            if old is not None:
+                self._note_points[w[0]] = old
+                try:
+                    self.to_layer(old, POINT_LAYER)
+                except Exception as ex:
+                    self.log(f"[layer] {self.POINT_NAME}{w[0]}: {ex}")
+        new = [w for w in want if w[0] not in self._note_points]
+        names = f"{self.POINT_NAME}1-{self.POINT_NAME}{len(want)}"
+        extra = (f". WARNING: the part also contains {others} older {self.POINT_NAME} point(s) at another position. "
+                 "Delete them if they are no longer used") if others else ""
+        if not new:
+            return f"{names} are already in the part (layer {POINT_LAYER}), no new points were created" + extra
+        # Sheet açıkken oluşturulan nesne modele değil sheet'e gider: kısa süre model görünümüne geç
+        on_sheet, count = self.on_drawing(), 0
+        try:
+            if on_sheet:
+                self.ufs.Draw.SetDisplayState(1)
+            for i, q in new:
+                pt = self.workPart.Points.CreatePoint(NXOpen.Point3d(*q))
+                pt.SetVisibility(NXOpen.SmartObject.VisibilityOption.Visible)     # yeni nokta görünmez gelir
+                pt.SetName(f"{self.POINT_NAME}{i}")
+                self.to_layer(pt, POINT_LAYER)
+                self._note_points[i] = pt
+                count += 1
+            text = f"{count} point(s) created on the model, names {names} (layer {pt.Layer})" + extra
+        except Exception as ex:
+            text = f"WARNING: only {count} of {len(new)} model points could be created: {ex}"
+        if on_sheet:
+            self.show_sheet()
+        return text
 
     def table_axes(self):
         # Tablonun CSYS'si: (orijin, (X, Y, Z))
@@ -3825,6 +3952,7 @@ class Deep_test:
         # Çalışma part'ı ve bileşenlerindeki görünür gövdeler: [(gövde, prototip gövde, parça adı)]
         # load: tam yüklenmemiş part'ları önce tam yükle
         found, seen = [], set()
+        self._unread_parts = []
         def add(body, proto, name):
             if body is None or body.Tag in seen or getattr(body, "IsBlanked", False) \
                     or not getattr(proto, "IsSolidBody", True):
@@ -3847,10 +3975,50 @@ class Deep_test:
                 bodies = list(part.Bodies)
             except Exception as ex:
                 self.log(f"[auto] {comp.DisplayName} could not be read (not loaded?): {ex}")
+                self._unread_parts.append(f"{comp.DisplayName}: the part could not be read (not loaded?)")
                 continue
             for b in bodies:
                 add(comp.FindOccurrence(b), b, comp.DisplayName)
         return found
+
+    def fittings_at_ends(self, chain, ends, bodies, tube, od, bore):
+        # Tüpün iki ucundaki gövdeler. Dönüş: (değenler, biraz uzaktakiler, kullanılmayanların sebepleri)
+        hits, loose, reasons = [{"start": [], "end": []} for _ in range(3)]
+        limit = 1.5 * od + 5.0
+        for body, _, part_name in bodies:
+            if body.Tag == tube.Tag:
+                continue
+            why, verts = "", []
+            for e in body.GetEdges():                   # uzaktaki gövdelerin dairelerini okuma
+                try:
+                    verts += [self._v(v) for v in e.GetVertices()]
+                except Exception as ex:
+                    why = str(ex)
+            if not verts:                               # tam daire kenarda köşe olmayabilir: daireleri oku
+                verts = [a["c"] for a in self.fitting_data(body)[0]]
+            if not verts:
+                for side in ends:
+                    reasons[side].append(f"{part_name}: its edges could not be read {why}".strip())
+                continue
+            far, near = min((min(self._dist(v, p) for v in verts), side) for side, p in ends.items())
+            if far > limit:
+                continue
+            data = self.fitting_data(body)
+            if not data[0]:
+                reasons[near].append(f"{part_name}: no circular edge" + (f" ({data[3]})" if data[3] else ""))
+                continue
+            side, gap, pts = self.ports_of_fitting(chain, data, bore)
+            if not pts:
+                reasons[side or near].append(f"{part_name}: no port found")
+            elif gap is None:
+                reasons[near].append(f"{part_name}: not on the axis of the tube end")
+            elif gap <= self.WELD_GAP:
+                hits[side].append((body, part_name))
+            elif gap <= max(5.0, od / 2):
+                loose[side].append((gap, body, part_name))
+            else:
+                reasons[side].append(f"{part_name}: {self.fmt(gap)} mm away from the tube end")
+        return hits, loose, reasons
 
     def find_tube_and_fittings(self):
         # Kullanıcının boş bıraktıklarını bulur; sonuç self._found'da durur. Dönüş: Listing satırları.
@@ -3882,22 +4050,10 @@ class Deep_test:
         od = od or 25.0
         bore = (inner or 0.8 * od) / 2
         ends = {"start": chain[0]["p0"], "end": chain[-1]["p1"]}
-        hits = {"start": [], "end": []}
-        for body, _, part_name in bodies:
-            if body.Tag == tube.Tag:
-                continue
-            try:                                        # uzaktaki gövdelerin kenarlarını okuma
-                verts = [self._v(v) for e in body.GetEdges() for v in e.GetVertices()]
-            except Exception:
-                verts = []
-            if not any(self._dist(v, p) <= 1.5 * od + 5.0 for v in verts for p in ends.values()):
-                continue
-            data = self.fitting_data(body)
-            if not data[0]:
-                continue
-            side, gap, pts = self.ports_of_fitting(chain, data, bore)
-            if gap is not None and gap <= self.WELD_GAP and pts:
-                hits[side].append((body, part_name))
+        hits, loose, reasons = self.fittings_at_ends(chain, ends, bodies, tube, od, bore)
+        if not all(hits.values()):                      # kısmen yüklü part'ta kenarlar eksik olabilir
+            self._fitting_cache = {}
+            hits, loose, reasons = self.fittings_at_ends(chain, ends, self.assembly_bodies(load=True), tube, od, bore)
         lines = [f"Found automatically: tube {name}"] if name else []
         first = (getattr(self, "auto_start", None) or {}).get("side") or self.longer_side(chain)[0]
         for side in ("start", "end"):
@@ -3908,10 +4064,93 @@ class Deep_test:
             if hits[side]:
                 self._found["fittings"].append(hits[side][0][0])
                 lines.append(f"Found automatically: fitting {hits[side][0][1]} ({where})")
+            elif len(loose[side]) == 1:
+                gap, body, part_name = loose[side][0]
+                self._found["fittings"].append(body)
+                lines.append(f"WARNING: fitting {part_name} ({where}) was used although it is {self.fmt(gap)} mm away "
+                             "from the tube end. Check it.")
             else:
                 lines.append(f"WARNING: No fitting was found at the tube end {self.fmt_pt(ends[side])} ({where}). "
-                             "The tube end itself is used there.")
+                             "The tube end itself is used there. If there is a fitting, select it in 'Fitting Bodies'.")
+                near = reasons[side] + [f"{n}: {self.fmt(g)} mm away from the tube end" for g, _, n in loose[side]]
+                lines += ["   Not used: " + t for t in near + getattr(self, "_unread_parts", [])]
         return lines
+
+    def part_datums(self):
+        # Çalışma part'ındaki datum plane ve axis'ler: {tag: nesne}
+        try:
+            return {d.Tag: d for d in self.workPart.Datums}
+        except Exception:
+            return {}
+
+    def move_datums(self, before, everything):
+        # Datum'ları DATUM_LAYER'a alır. everything=False: yalnız program çalışırken oluşanlar.
+        # Dönüş: Listing satırları
+        moved, failed = [], []
+        for tag, d in self.part_datums().items():
+            name = "datum"
+            try:
+                old = d.Layer
+                name = f"{type(d).__name__} {getattr(d, 'Name', '') or ''}".strip()
+                if old == DATUM_LAYER or (tag in before and not everything):
+                    continue
+                self.to_layer(d, DATUM_LAYER)
+                moved.append(f"{name} (was on layer {old})")
+            except Exception as ex:
+                failed.append(f"{name}: {ex}")
+        lines = [f"Datum planes      : {len(moved)} moved to layer {DATUM_LAYER}: " + ", ".join(moved)] if moved else []
+        if failed:
+            lines.append(f"WARNING: Not moved to layer {DATUM_LAYER}: " + ", ".join(failed))
+        return lines
+
+    def to_layer(self, obj, layer):
+        # Nesneyi layer'a taşır (Format > Move to Layer); taşınamazsa hata
+        if obj.Layer == layer:
+            return
+        try:
+            self.workPart.Layers.MoveDisplayableObjects(layer, [obj])
+        except Exception:
+            pass                                         # aşağıda doğrudan atanır
+        if obj.Layer != layer:
+            obj.Layer = layer
+        if obj.Layer != layer:
+            raise Exception(f"it is still on layer {obj.Layer}")
+
+    def set_view_layers(self, view, hide):
+        # Bu görünümde nokta ve ok layer'ları görünür; hide: datum layer'ı gizli
+        # (Format > Layer Visible in View). Dönüş: Listing satırı
+        shown = (POINT_LAYER, CSYS_LAYER)
+        try:
+            layers, state = self.workPart.Layers, NXOpen.Layer.State
+            for n in shown:                              # part'ta kapalı layer görünümde de çıkmaz
+                if layers.GetState(n) == state.Hidden:
+                    layers.SetState(n, state.Visible)
+            info = [NXOpen.Layer.StateInfo(n, state.Visible) for n in shown]
+            if hide:
+                info.append(NXOpen.Layer.StateInfo(DATUM_LAYER, state.Hidden))
+            layers.SetObjectsVisibilityOnLayer(view, info, True)
+            return f"Layers in view    : {POINT_LAYER} (points) and {CSYS_LAYER} (X, Y, Z arrows) visible" + \
+                   (f", {DATUM_LAYER} (datums) hidden" if hide else "") + f" in {view.Name}"
+        except Exception as ex:
+            return f"WARNING: The layer visibility of {view.Name} could not be set: {ex}. Check layers " \
+                   f"{POINT_LAYER}, {DATUM_LAYER} and {CSYS_LAYER} in Layer Visible in View"
+
+    def set_smooth_edges(self, view):
+        # View Settings > Smooth Edges. Olmayan isim sessizce atanmasın diye önce varlığına bakılır.
+        try:
+            style = view.Style.SmoothEdges
+            for name, value in (("SmoothEdge", True),
+                                ("SmoothEdgeFont", NXOpen.Preferences.Font.Solid),
+                                ("SmoothEdgeWidth", getattr(NXOpen.Preferences.Width, SMOOTH_EDGE_WIDTH)),
+                                ("SmoothEdgeEndGaps", False), ("SmoothEdgeTolerance", False)):
+                if not hasattr(style, name):
+                    raise Exception(f"{name} not found")
+                setattr(style, name, value)
+            view.Commit()
+            return "Smooth edges      : on, solid, 0,25 mm, no end gaps"
+        except Exception as ex:
+            return f"WARNING: Smooth Edges of {view.Name} could not be set: {ex}. " \
+                   "Set them in the view settings (Smooth Edges)"
 
     def create_drawing(self, lw, rows, rules):
         # Dönüş: (görünüm, tablo ölçüsü)
@@ -3932,6 +4171,7 @@ class Deep_test:
         if not fits:
             lw.WriteLine(self.no_room_text(w, h, block, size, scale))
         view = self.create_tube_view(lw, origin, axes, center, point, scale, max(w, h))
+        self._view_lines = [self.set_smooth_edges(view)]
         frame, arrows = self.widen_view_frame(lw, view, origin, center, size)
         x0, y0, x1, y1 = frame
         blocked = [arrows, (AUTO_MARGIN, h - AUTO_MARGIN - block[1], AUTO_MARGIN + block[0], h - AUTO_MARGIN),
@@ -3962,7 +4202,7 @@ class Deep_test:
             return 0
         undo_all = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Tube Point Coordinate Table")
         self.clear_highlight()
-        self._csys_saved = self._view_text = None
+        self._csys_saved = self._view_text = self._points_text = None
         try:
             self.show_sheet()
             if self.unresolved_text(rows):
@@ -3979,6 +4219,10 @@ class Deep_test:
             if info:
                 self.write_tube_info(lw, info)
 
+            # Numaralardan önce: P notları bu noktalara bağlanır
+            self._points_text = self.save_model_points(rows)
+            self._loose_notes, self._view_lines = [], []
+            datums = self.part_datums()
             if auto:
                 notes_on = True
                 note_view, table_size = self.create_drawing(lw, rows, rules)
@@ -3989,6 +4233,8 @@ class Deep_test:
                 if self.toggle0.Value == True:
                     table_size = self.create_coordinate_table(lw, rows, rules)
                     self._csys_saved = self.save_auto_csys()
+
+            self._view_lines += self.move_datums(datums, auto)
 
             # Özet: her nokta yalnızca geçerli olan biçimde görünsün
             kinds = {i: self.point_kind(i, rules, r.get("default"))[0] for i, r in enumerate(rows, 1)}
@@ -4052,6 +4298,12 @@ class Deep_test:
         draw_pts = [self.model_to_drawing(view, r["abs"]) for r in rows]
         points, texts = [(d.X, d.Y) for d in draw_pts], [f"P{i}" for i in range(1, len(rows) + 1)]
         places = layout(points, texts) if layout else self.layout_labels(points, texts, NOTE_TEXT_SIZE, note_offset)
+        # Notlar noktalara bağlanmadan önce nokta layer'ı görünümde açık olmalı
+        self.__dict__.setdefault("_view_lines", []).append(self.set_view_layers(view, layout is not None))
+        try:
+            view.Update()                                # yeni noktalar görünümde tanınsın
+        except Exception as ex:
+            self.log(f"[note] view could not be updated: {ex}")
         for index, r in enumerate(rows, start=1):
             # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo için
             self.point_note(index, r["abs"], view, note_offset, note_offset, places[index - 1])

@@ -385,6 +385,12 @@
 #                   - Part'ta önceden varsa onlar da bu layer'lara taşınır.
 #                   - Görünümde 61 ve 81 görünür, 71 gizli. 61 veya 81 part'ta
 #                     kapalıysa görünür yapılır (yoksa nokta ve oklar çıkmaz).
+# v1.43 2026-12-28  "Sheet and Views" sekmesinde sheet bilgisi (salt okunur):
+#                   - DLX'e sheetName, sheetSize, sheetScale (String) eklendi.
+#                   - Size, sheet'in dış ölçüsünden bulunur: D, E, J1, J2, J3
+#                     (SHEET_SIZES). Listede yoksa "not a standard size".
+#                   - Açılışta ve her Apply'dan sonra yenilenir, Listing'e de yazılır.
+#                   - read_sheet: antet ve not yerleri de bu bilgiden bulunacak.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -403,7 +409,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.42"
+VERSION = "v1.43"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -573,6 +579,9 @@ class Deep_test:
             self.noteView = self.find_optional("noteView")
             self.radiusValues = self.find_optional("radiusValues")
             self.tabControl = self.find_optional("tabControl")     # v1.30: sekmeler
+            self.sheetName = self.find_optional("sheetName")       # v1.43: sheet bilgisi (salt okunur)
+            self.sheetSize = self.find_optional("sheetSize")
+            self.sheetScale = self.find_optional("sheetScale")
             self.excelButton = self.find_optional("excelButton")   # v1.17: anında Excel'de aç
             # Sıra düğmeleri (DLX'te varsa)
             self.btnUp = self.find_optional("btnUp")
@@ -597,6 +606,7 @@ class Deep_test:
             # Tree List ancak dialog göründükten sonra düzenlenebilir
             self.setup_point_list()
             self.refresh_point_list()
+            self.show_sheet_info()           # model gösterilmeden önce: açık sheet burada okunur
             self.show_model_if_empty()
             # İlk tıklama tüpü seçsin; CSYS alanı etkin kalırsa tıklama yanlışlıkla CSYS seçer
             if getattr(self, "tubeBody", None) is not None:
@@ -670,6 +680,7 @@ class Deep_test:
             self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
         finally:
             self._found = None
+            self.show_sheet_info()
 
         return errorCode
 
@@ -3657,6 +3668,61 @@ class Deep_test:
         self._model_shown = False
         return sheet
 
+    def read_sheet(self):
+        # Açık sheet'in bilgisi; açık sheet yoksa None.
+        # w, h: inç; size: "E" gibi ad (standart değilse None)
+        sheets = self.workPart.DrawingSheets
+        sheet = sheets.CurrentDrawingSheet or self.__dict__.get("_sheet")
+        if sheet is None:
+            return None
+        w, h = float(sheet.Length), float(sheet.Height)
+        if max(w, h) > 150:                     # mm sheet (bkz. sheet_layout)
+            w, h = w / 25.4, h / 25.4
+        size = next((n for n, a, b in SHEET_SIZES if abs(w - a) <= 0.1 and abs(h - b) <= 0.1), None)
+        try:
+            num, den = sheet.GetScale()
+            scale = f"{num:g}:{den:g}"
+        except Exception:
+            scale = "?"
+        try:
+            names = [s.Name for s in sheets]
+        except Exception:
+            names = []
+        order = f" ({names.index(sheet.Name) + 1} of {len(names)})" if sheet.Name in names else ""
+        return {"name": sheet.Name, "order": order, "w": w, "h": h, "size": size, "scale": scale}
+
+    @staticmethod
+    def sheet_size_text(info):
+        return f"{info['size'] or 'not a standard size'} ({info['w']:.4g} x {info['h']:.4g} in)"
+
+    def sheet_line(self):
+        # Listing satırı; bilgi okunamazsa resim yine oluşsun
+        try:
+            info = self.read_sheet()
+            return [f"Sheet             : {info['name']}{info['order']}, size {self.sheet_size_text(info)}, "
+                    f"scale {info['scale']}"] if info else []
+        except Exception as ex:
+            return [f"WARNING: The sheet information could not be read: {ex}"]
+
+    def show_sheet_info(self):
+        # İkinci sekmedeki bilgi satırlarını doldurur
+        if not any(self.__dict__.get(n) is not None for n in ("sheetName", "sheetSize", "sheetScale")):
+            return                                       # DLX'te bu alanlar yok
+        try:
+            info = self.read_sheet()
+            values = ("No sheet is open", "-", "-") if info is None else \
+                (info["name"] + info["order"], self.sheet_size_text(info), info["scale"])
+        except Exception as ex:
+            values = ("?", "?", "?")
+            self.log(f"[sheet] The sheet information could not be read: {ex}")
+        for block, value in zip(("sheetName", "sheetSize", "sheetScale"), values):
+            block = self.__dict__.get(block)
+            if block is not None:
+                try:
+                    block.Value = value
+                except Exception as ex:
+                    self.log(f"[sheet] The sheet information could not be shown: {ex}")
+
     def sheet_layout(self):
         # Dönüş: (genişlik mm, yükseklik mm, ölçek (pay, payda))
         sheet = self.show_sheet()
@@ -4171,7 +4237,7 @@ class Deep_test:
         if not fits:
             lw.WriteLine(self.no_room_text(w, h, block, size, scale))
         view = self.create_tube_view(lw, origin, axes, center, point, scale, max(w, h))
-        self._view_lines = [self.set_smooth_edges(view)]
+        self._view_lines = self.sheet_line() + [self.set_smooth_edges(view)]
         frame, arrows = self.widen_view_frame(lw, view, origin, center, size)
         x0, y0, x1, y1 = frame
         blocked = [arrows, (AUTO_MARGIN, h - AUTO_MARGIN - block[1], AUTO_MARGIN + block[0], h - AUTO_MARGIN),

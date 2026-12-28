@@ -1,0 +1,3005 @@
+# =====================================================================
+# tube_c.py - NX Open tube point koordinat tablosu
+# ---------------------------------------------------------------------
+# REVİZYON GEÇMİŞİ
+# Rev  Tarih        Açıklama
+# v1.0 2026-12-14   Görsellerden aktarılan orijinal kod (563 satır).
+#                   DLX yolu yer tutucu ile değiştirildi.
+# v1.1 2026-12-22   point_note: not konumu düzeltildi.
+#                   - Nota CSYS'ye dönüştürülmüş değil, mutlak koordinat gidiyor.
+#                   - Yeni get_drafting_view(): açık sheet'teki view'u bulur.
+#                   - Yeni model_to_drawing(): 3D model noktasını sheet'e çevirir
+#                     (ufs.View.MapModelToDrawing).
+#                   - Sabit leader noktaları (100,100,100)/(10,0,0) kaldırıldı.
+#                   - print_transformed_points_table: point_note çağrısı güncellendi.
+#                   NX'te test edildi, düzgün çalışıyor.
+# v1.2 2026-12-22   Kullanılmayan point_note2 fonksiyonu silindi.
+#                   (İçindeki kullanılmayan yorum/string bloğu da gitti.)
+# v1.3 2026-12-22   DLX dosya yolu artık elle yazılmıyor: .py dosyasının
+#                   bulunduğu klasörde DLX_NAME adlı dosyayı kendisi bulur.
+#                   Dosya adı sabit: Deep_test_short.py (sürüm adı yok).
+# v1.4 2026-12-22   Dialog geliştirmeleri (yeni DLX blokları gerekir, yoksa
+#                   kod eski davranışla çalışır):
+#                   - pointList (Tree List): seçilen noktaların önizlemesi
+#                   - autoSortToggle: ilk noktadan başlayıp en yakına göre sıralama
+#                   - noteToggle: numaralar tablodan ayrı açılıp kapanır
+#                   - tablePoint: tablo konumu seçilebilir (sabit -300,-20 yerine)
+#                   - tolerance / noteOffset: tolerans ve numara ofseti dialog'dan
+#                   - Nokta olmayan seçimler otomatik atlanır
+#                   - string0 sürüm etiketi koddan doluyor (VERSION)
+#                   - update_cb'deki "block == block ==" hatası giderildi
+# v1.4.1 2026-12-22 pointList hatası düzeltildi: "Second parameter is invalid,
+#                   found NoneType". InsertNode'a None yerine Node.Null veriliyor.
+#                   Liste hata verirse kapanıyor, ana iş durmuyor.
+#                   pointList artık List Box bloğu da olabilir (aynı API adı).
+# v1.4.2 2026-12-22 "operation ... during construction or destruction of the tree"
+#                   hatası düzeltildi: Tree List sütunları initialize_cb yerine
+#                   dialogShown_cb'de ekleniyor. Satır ekleme iki yolla deneniyor.
+# v1.5 2026-12-22   Sağlamlık:
+#                   - Tablo hücreleri artık "ENTITY 218 ..." numarası tahminiyle
+#                     değil, oluşturulan tablonun satır/sütun numarasıyla bulunuyor
+#                     (ufs.Tabnot). Çizimde başka tablolar olsa da doğru hücre.
+#                   - Tüm işlem tek undo noktasına bağlı; hata olursa numaralar
+#                     ve tablo otomatik geri alınıyor, tek hata mesajı çıkıyor.
+#                   - point_note hatayı yutmuyor, üste iletiyor.
+# v1.6 2026-12-23   Dosya adları: tube_c.py / tube_c.dlx (eski: Deep_test_short).
+#                   Nokta bazında hücre biçimi (3 yeni String bloğu):
+#                   - refPoints  : referans noktalar  → (160,03)
+#                   - plainPoints: toleranssız noktalar → 160,03
+#                   - tolOverrides: özel tolerans → "11=0,5" → 160,03 ± 0,50
+#                   - Diğer tüm noktalar genel toleransla → 160,03 ± 1,50
+#                   Listeye "Tip" sütunu eklendi.
+#                   noteView (String): numaraların konacağı view adı (boş = ilk
+#                   view). Listing penceresi kullanılan view'u ve ölçeğini,
+#                   sheet'teki tüm view adlarını yazar.
+# v1.6.1 2026-12-23 Teşhis: listing penceresine her noktanın mutlak koordinatı
+#                   ve sheet'te hesaplanan yeri yazılıyor (numara birikme sorunu).
+# v1.6.2 2026-12-23 Numara birikme sorunu çözüldü: MapModelToDrawing sonucu
+#                   inç olarak dönüyordu (160 mm → 6,30). Birim otomatik
+#                   ölçülüp gerekirse x25,4 ile mm'ye çevriliyor.
+# v1.7 2026-12-23   Nokta notları "P1, P2..." yazıyor, yazı yüksekliği 10 → 5 mm
+#                   (NOTE_TEXT_SIZE). Tablonun başlık satırı tüm sütunlar boyunca
+#                   birleştiriliyor (merge). Teşhis satırları kaldırıldı.
+# v1.8 2026-12-23   R sütunu elle giriliyor (yeni String bloğu: radiusValues):
+#                   "4-9=50,8±1,5; 12=38; 14=(25)". Listelenmeyen noktalar "-".
+#                   Tolerans yazılmazsa genel tolerans, ±0 → toleranssız,
+#                   parantez → referans. Listede ve listing'de R görünüyor.
+#                   (Otomatik radius hesabı kullanılmıyor.)
+# v1.9 2026-12-23   Tablo hücrelerine Fit Methods uygulanıyor (journal'dan):
+#                   AutoSizeRow + AutoSizeText → yazı alt satıra kaymadan
+#                   hücreye sığar. TABLE_FIT_METHODS ile değiştirilebilir.
+# v1.9.1 2026-12-23 Fit Methods ayrıca tablo yazıldıktan sonra her hücreye
+#                   journal'daki yöntemle (CreateTableEditSettingsBuilder)
+#                   uygulanıyor; ayar kesin oturuyor.
+# v1.9.2 2026-12-23 Dialog'daki sürüm etiketi bir önceki sürümü gösteriyordu
+#                   (NX "Retain Value" eski değeri geri yüklüyordu). Etiket artık
+#                   dialogShown_cb'de de yazılıyor; DLX'te string0 için
+#                   Retain Value kapatıldı.
+# v1.9.3 2026-12-23 Tablo başlığı: "KOORDINAT TABLOSU / Coordinate Table"
+#                   (eski: "... TEMEL ÖLÇÜ / ... Basic Dimensions"). TABLE_TITLE.
+# v1.9.4 2026-12-23 Nokta notlarının leader ucu ok yerine dolu nokta (dot).
+#                   NOTE_ARROWHEAD ile değiştirilebilir.
+# v1.10 2026-12-23  Yeni kullanıcı için bilgilendirme:
+#                   - DLX: tüm alanlara açıklama (tooltip), seçim bloğuna ve
+#                     dialog'a durum satırı mesajı (cue), "Toleranssız Noktalar"
+#                     varsayılanı 1.
+#                   - Listing penceresinin sonunda ÖZET bölümü (nokta sayısı,
+#                     sıralama, numaralar, tablo, tolerans/referans/radius).
+# v1.10.1 2026-12-23 Tablodaki X, Y, Z sütun başlıklarından tolerans kaldırıldı
+#                   (eski: "X ±1,50" → yeni: "X"). Tolerans hücrelerde yazmaya devam ediyor.
+# v1.11 2026-12-23  Nokta listesi:
+#                   - Satıra tıklayınca nokta ekranda vurgulanır (çoklu seçim de).
+#                   - Sağ tık menüsü: Yukarı taşı, Aşağı taşı, Buradan başlat,
+#                     Listeden çıkar, Sırayı sıfırla. Elle yapılan sıra tablo ve
+#                     numaralarda da kullanılır.
+#                   Numara çakışması: her numara için noktanın çevresinde 8 yön
+#                   denenir, başka numaralara ve noktalara binmeyen yer seçilir.
+#                   Leader, yazının noktaya bakan tarafından çıkar.
+# v1.11.1 2026-12-23 Teşhis: liste olaylarının (tıklama, sağ tık) bağlanıp
+#                   bağlanmadığı ve çağrılıp çağrılmadığı listing penceresine
+#                   yazılıyor (v1.11'de vurgulama/menü çalışmadı, hata da yoktu).
+# v1.11.2 2026-12-23 GetUnloadOption eklendi (Immediately): NX eski kodu hafızada
+#                   tutup yeni dosya yerine onu çalıştırıyordu. Artık her
+#                   çalıştırmada dosyanın güncel hali kullanılır.
+# v1.11.3 2026-12-23 Sağ tık menüsü gösterilmeden kapanıyordu (menu.Dispose
+#                   kaldırıldı). Yedek yol: DLX'e eklenirse btnUp, btnDown,
+#                   btnStart, btnRemove, btnReset düğmeleri listede seçili
+#                   satıra aynı işlemleri uygular.
+# v1.11.4 2026-12-23 Sağ tık menüsü ve Yukarı/Aşağı taşıma NX'te test edildi,
+#                   çalışıyor. Liste sütun başlıklarına tıklayınca yapılan
+#                   sıralama kapatıldı (liste hep P1, P2... sırasında kalır).
+# v1.12 2026-12-23  Listeden tıklanan nokta, nokta seçme adımı açıkken de ayırt
+#                   edilir: diğer noktaların ekran vurgusu kaldırılır (seçim
+#                   listesine dokunulmaz). [liste] teşhis satırları kaldırıldı
+#                   (sadece hata mesajları kaldı). DLX: liste başlığı
+#                   "Seçilen Noktalar (sağ tık: sırayı düzenle)".
+#                   NX'te test edildi, düzgün çalışıyor.
+# v1.13 2026-12-23  Kod düzeni (Faz 2 ve Faz 3 hazırlığı). Davranış aynı.
+#                   Kod üç katmana ayrıldı: KAYNAK → NOKTA LİSTESİ → ÇIKTI.
+#                   - build_rows_from_points: seçilen pointlerden nokta listesi
+#                   - create_outputs: listing, numaralar, tablo, özet
+#                   - write_point_listing / place_point_notes /
+#                     create_coordinate_table: her çıktı ayrı fonksiyon
+#                   - İki kez tekrarlanan döngüler ve kullanılmayan eski
+#                     hesaplar kaldırıldı; önizleme listesi de aynı nokta
+#                     listesini kullanıyor.
+#                   - R sütunu otomatik değeri de destekliyor (Faz 2 için);
+#                     elle girilen değer her zaman önceliklidir.
+# v1.14 2026-12-24  FAZ 2 (1. adım): Tube path eğrilerinden tablo.
+#                   - Yeni seçim alanı pathCurves (DLX): doğru ve yaylar.
+#                   - Eğriler uç uca zincirlenir; kopukluk, dallanma, spline,
+#                     kısa eğri, teğet olmayan yay kural numarasıyla (M2–M7)
+#                     bildirilir.
+#                   - Her yay için köşe noktası (teğetlerin kesişimi) ve R
+#                     otomatik; uçlar P1 ve son nokta. P1 = CSYS orijinine
+#                     yakın uç (N1).
+#                   - Listing'e zincir raporu yazılır. Eğri seçilmemişse
+#                     Faz 1 aynen çalışır. FIT_ noktaları v1.15'te.
+#                   DLX: "Noktaları Seç" artık zorunlu değil (Faz 2'de nokta
+#                   seçmeden OK/Apply açık olsun); hiçbir şey seçilmezse uyarı.
+# v1.14.1 2026-12-24 pathCurves alanı Section Builder bloğu da olabilir
+#                   (Curve Rule: Tangent Curves ile tek tıkla tüm path).
+#                   Seçim Section olarak gelirse eğrileri çıkarılır; aynı eğri
+#                   iki kez sayılmaz.
+# v1.14.2 2026-12-24 Teşhis: Section Builder'da eğriler okunamıyordu ("Nokta veya
+#                   path eğrisi seçin" hatası). Seçim üç farklı yolla okunmaya
+#                   çalışılıyor; blok türü, okunan eğri sayısı ve türleri
+#                   listing'e [path] satırlarıyla yazılıyor.
+# v1.15 2026-12-24  FAZ 2 (2. adım): Fitting noktaları aynı tabloda.
+#                   - Faz 2'de "Noktaları Seç" alanındaki noktalar fitting
+#                     (flanş yüzü) noktası sayılır, merkez hattına iz düşürülüp
+#                     tüp boyunca doğru sıraya yerleştirilir (path uzantısı dahil).
+#                   - Merkez hattına 0,01 mm'den uzaksa uyarı, 1 mm'den uzaksa
+#                     hata (F2). Path ucuyla çakışan nokta bir kez yazılır.
+#                   - Dışında fitting noktası olan path ucu (fitting'in boruya
+#                     kaynaklandığı yer) otomatik REFERANS. Dialog alanları
+#                     (Referans/Toleranssız/Özel Tolerans) her zaman önceliklidir.
+#                   - P1 = CSYS orijinine yakın uç (fitting noktaları dahil).
+#                   NX'te test edildi: 11 satır elle hazırlanan tabloyla aynı.
+# v1.15.1 2026-12-24 Faz 2'de listeden tıklanan satır ekranda gösterilir:
+#                   köşe → o bükümün yayı, path ucu → ilk/son doğru, fitting →
+#                   seçilen point. Modele point eklenmez. Özette Faz 2 için
+#                   sıralama "path boyunca" yazılır.
+# v1.16 2026-12-24  Excel'e aktarma (yeni toggle: excelToggle).
+#                   - Ek kütüphane gerektirmeyen .xlsx: Nokta, nokta türü, biçim,
+#                     X/Y/Z (sayı), tolerans, R, R toleransı ve tablodaki metinler.
+#                   - Dosya: <part adı>_koordinat_<tarih_saat>.xlsx; part'ın
+#                     klasörüne, yazılamıyorsa (Teamcenter) Belgeler\tube_c'ye.
+#                   - Yol listing'e ve özete yazılır. Excel yazılamazsa tablo
+#                     yine oluşur, sadece uyarı verilir.
+# v1.16.1 2026-12-24 Listing'deki koordinat listesi sütunları TAB ile ayrılıyor
+#                   (LISTING_SEPARATOR): kopyala-yapıştır ile Excel'de her değer
+#                   ayrı hücreye düşer. Nokta sütunu "P1, P2..." yazıyor.
+# v1.17 2026-12-24  Excel doğrudan açılıyor, otomatik kaydedilmiyor:
+#                   - Dosya Windows'un geçici klasörüne (%TEMP%\tube_c) yazılıp
+#                     Excel'de açılır; saklamak için Excel'den Farklı Kaydet.
+#                   - Yeni düğme excelButton ("Excel'de Aç"): Apply'a basmadan,
+#                     tablo oluşturmadan listedeki değerlerle Excel'i açar.
+#                   - excelToggle artık Apply'da Excel'i açar (kaydetmez).
+# v1.17.1 2026-12-24 Excel sadece "Excel'de Aç" düğmesiyle açılır; excelToggle
+#                   kodu kaldırıldı (DLX'e eklenmedi).
+# v1.18 2026-12-24  "Noktaları Seç" alanının seçim filtresi dialog açılırken
+#                   koddan Point yapılır (DLX'te bu ayar görünmüyordu).
+#                   Ayarlanamazsa listing'e [filtre] uyarısı yazılır.
+#                   Excel'de Aç ve Point filtresi NX'te test edildi, çalışıyor.
+# v1.18.1 2026-12-24 [path] teşhis satırları kaldırıldı (Section Builder okuma
+#                   NX'te doğrulandı). Hata mesajları yerinde duruyor.
+#                   Önizleme uyarısı (seçim yarımken M3/M4) aynı mesaj için
+#                   bir kez yazılır.
+#                   Kullanılmayan calculate_radius_from_tangent_lines (Faz 2 R'yi
+#                   yaydan okuyor) ve teşhis değişkenleri kaldırıldı.
+# v1.19 2026-12-24  FAZ 3: Tube gövdesine tıklayarak tablo.
+#                   - Yeni seçim alanı tubeBody (DLX'e eklenir; sadece gövde).
+#                   - Gövde → Tube feature → path eğrileri (gizli olsalar da).
+#                     Path 3 yolla aranır: TubeBuilder.PathSection,
+#                     feature.GetSections, üst feature'lar (sketch).
+#                   - Assembly'de: eğrilerin occurrence'ı kullanılır, yoksa
+#                     component konumuyla assembly koordinatlarına çevrilir.
+#                   - Sonrası Faz 2 ile aynı (zincir, köşe, R, fitting, tablo).
+#                   - Öncelik: Faz 3 (gövde) > Faz 2 (eğriler) > Faz 1 (noktalar).
+#                   - Teşhis: listing'e [faz3] satırları yazılır.
+# v1.19.1 2026-12-24 Hem gövde hem path eğrileri seçiliyse listing'de açık bir
+#                   UYARI: gövde kullanıldı, path eğrileri yok sayıldı.
+# v1.19.2 2026-12-24 Faz 3 M1 hatası (Tube feature bulunamadı) için: component
+#                   part'ı kısmen yüklüyse tam yüklenir; feature adından
+#                   tanınmazsa TubeBuilder ile açılabilen feature Tube sayılır;
+#                   hata mesajına [faz3] teşhis bilgisi eklenir.
+#                   NX'te test edildi: önizleme listesi Faz 2 ile aynı (11 nokta).
+# v1.19.3 2026-12-24 Faz 3'te tüp part'ı her liste yenilemesinde değil, gövde
+#                   seçildiğinde bir kez okunur. (NX'in "Expression Conversions"
+#                   mesajı her gövde seçiminde yine çıkabilir; hata değildir.)
+# v1.20 2026-12-24  Faz 3 NX'te Apply ile test edildi (v1.19.2): 11 nokta, R'ler
+#                   ve referanslar Faz 2 ile aynı.
+#                   - [faz3] teşhis satırları normal çıktıdan kaldırıldı; hata
+#                     olursa mesajın içinde yine yazılır.
+#                   - Özette otomatik R'ler görünür: "P3-P9 (otomatik)"
+#                     (eskiden "yok" yazıyordu).
+#                   - Kullanım kılavuzu Faz 1, 2 ve 3'e göre güncellendi.
+# v1.21 2026-12-24  Hatalı girişlerde uyarı (DLX değişmedi):
+#                   - Tabloda olmayan nokta numarası (11 noktada "15") Apply ve
+#                     Excel'de hata verir; ters aralık ("9-3") kabul edilmez.
+#                   - Negatif tolerans kabul edilmez.
+#                   - Özel Tolerans'ta boşluklu yazım çalışır ("11 = 0,5").
+#                   - Tüp part'ının birimi (inç/mm) çizimden farklıysa eğri ölçüsü
+#                     gövdenin uçlarıyla karşılaştırılır, gerekirse çevrilir.
+#                   - Çıktı sırasında hata olursa NX'e hata kodu döner (OK'te
+#                     dialog kapanmasın diye).
+#                   - P1, CSYS orijininde değilse listing'de UYARI.
+#                   - 180° ve üstü bükümde hata (köşe noktası tanımsız).
+#                   - Excel dosya adı her seferinde farklı (saniye + sıra no).
+# v1.22 2026-12-24  Kullanıcının gördüğü bütün metinler İngilizce: mesajlar, Listing,
+#                   önizleme listesi, sağ tık menüsü ve Excel. Alan adları
+#                   İngilizce DLX etiketleriyle aynı (blok ID'leri değişmedi).
+#                   Kod açıklamaları ve revizyon notları Türkçe kaldı.
+#                   Çizimdeki tablo başlıkları değişmedi (Türkçe / İngilizce).
+# v1.23 2026-12-24  Elle yazılan alanlarda özel kodlar (DLX değişmedi):
+#                   - ALL, FIRST, LAST; Faz 2 ve 3'te FIT, END (path ucu),
+#                     CORNER; hariç tutmak için "!" (ör. "ALL !1").
+#                   - Aralıkta da kullanılır: "3-LAST".
+#                   - Radius: "ALL=REF" otomatik R'yi parantez içine alır,
+#                     "ALL=±1" sadece toleransını değiştirir.
+#                   - Aynı alanda numara, koddan önceliklidir (yazım sırası fark etmez).
+#                   - Reference alanında "!END" otomatik referansı kapatır.
+#                   - Özette her nokta sadece geçerli olan biçimde görünür;
+#                     iki alana birden yazılmışsa not düşülür.
+# v1.24 2026-12-25  Çatallı fitting (iki hat birleşip tüpe giriyor): eksende
+#                   olmayan port noktaları F2 hatası vermez (NX'te görülen hata:
+#                   "off the centerline by 37,50 mm").
+#                   - Tüpün noktaya en yakın yeri path ucuysa port kabul edilir;
+#                     başta ve sonda, birden fazla port olabilir.
+#                   - Sıra: CSYS orijinindeki nokta P1, sonra diğer portlar,
+#                     sonra path ucu. Sonda: path ucu, yakın port, uzak port.
+#                   - Listing'de "Fitting port" satırı, Excel'de ayrı tür adı.
+#                   - Tüpün yan tarafındaki noktalar yine F2 hatası verir.
+# v1.25 2026-12-25  Faz 3'te listeden satır seçince nokta ekranda görünür. (Path
+#                   eğrileri tüp part'ının içinde ve gizli olduğu için onların
+#                   vurgusu görünmüyordu.) İki yol birlikte kullanılır:
+#                   - Gövdenin büküm yüzeyi / uç kenarı vurgulanır.
+#                   - Noktaya geçici daire, büküme geçici yay çizilir. Resme
+#                     kaydedilmez; başka satır seçince veya F5 ile silinir.
+#                   NX'te test edildi (vurgu ve çatallı fitting).
+# v1.26 2026-12-25  Faz 3 kapanış geliştirmeleri (DLX değişmedi):
+#                   - Gövdede birden fazla Tube varsa CSYS'ye ve seçilen noktalara
+#                     en yakın olan kullanılır, UYARI yazılır (eskiden ilki
+#                     sessizce kullanılıyordu).
+#                   - Tüp ucu kontrolü: gövdenin ucu path ucundan farklıysa
+#                     (kesilmiş/uzatılmış) UYARI.
+#                   - TUBE INFO: çap, et kalınlığı, büküm açıları, düz boylar,
+#                     açınım boyu. Listing ve Excel'de; çizimdeki tablo aynı.
+#                   - Listenin en sağında Type sütunu (Port, Fitting, Path end,
+#                     Corner). Tolerans sütununun adı "Tol." oldu.
+#                   - Faz 2/3'te aynı uçtaki fitting/port noktaları sağ tıkla
+#                     yer değiştirir; bükümlerin sırası kilitli.
+# v1.27 2026-12-25  Noktanın neye bağlı olduğu listeden seçilir (DLX değişmedi):
+#                   - Fitting/port satırına sağ tık: tüp başı, tüp sonu, tüpün
+#                     yanı (boss/kol) veya otomatik.
+#                   - Yeri otomatik bulunamayan nokta artık listeyi boşaltmaz:
+#                     Type sütununda "?" görünür. Bağlantısı seçilmeden Apply
+#                     ve Excel çalışmaz (F2).
+#                   - Tüpün yanındaki noktalar path boyunca yerine göre sıralanır
+#                     (Type: On tube).
+#                   - Gövde veya path değişince seçilen bağlantılar silinir.
+# v1.28 2026-12-25  TUBE INFO: dış çap, iç çap ve et kalınlığının yanında inç
+#                   karşılığı parantez içinde: 25,40 (1,000 in). Excel'de yan
+#                   hücrede; mm değeri sayı olarak kalır.
+# v1.29 2026-12-25  Tablonun altına koordinat notu (tabloyla birlikte her zaman):
+#                   - P1 ile son nokta arası en kısa mesafe.
+#                   - Koordinat düzlemi tanımları. Düzlem adları ve noktalar
+#                     tablodaki koordinatlardan bulunur (elle kopyalanan notta
+#                     XY yerine XZ yazıyordu).
+#                   - Metin 5 mm, P numaraları 1,5 ölçek.
+#                   - Uygun üç nokta yoksa tanım yazılmaz, Listing'de UYARI.
+# =====================================================================
+
+import NXOpen.BlockStyler
+import math
+import os
+import re
+import sys
+import NXOpen
+import NXOpen.Annotations
+import NXOpen.Drawings
+import NXOpen.UF
+
+# Sürüm (dialog'daki string0 alanında görünür)
+VERSION = "v1.29"
+
+# Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
+NOTE_TEXT_SIZE = 5.0
+
+# Listing penceresindeki koordinat listesinin sütun ayırıcısı.
+# "\t" (TAB): kopyalayıp Excel'e yapıştırınca her değer ayrı hücreye düşer.
+# Listing penceresi TAB'ı boşluğa çevirirse ";" yapın ve Excel'de
+# Veri > Metni Sütunlara Dönüştür > Sınırlandırılmış > Noktalı virgül kullanın.
+LISTING_SEPARATOR = "\t"
+
+# Nokta notlarındaki okun ucu: "FilledDot" (dolu nokta), "FilledArrow" (ok)
+NOTE_ARROWHEAD = "FilledDot"
+
+# Tablonun başlığı (\n = alt satır)
+TABLE_TITLE = "KOORDINAT TABLOSU /\nCoordinate Table"
+
+# Tablonun altındaki koordinat notu: yazı yüksekliği (mm), P numaralarının ölçeği,
+# tabloyla not arasındaki boşluk (mm)
+TABLE_NOTE_SIZE = 5.0
+TABLE_NOTE_POINT_SCALE = 1.5
+TABLE_NOTE_GAP = 10.0
+
+# Notun metni. {first} {last} {a} {b}: nokta numaraları, {line}: eksen üzerindeki nokta,
+# {dist}: mesafe, {p1} {p2} {p3}: düzlem adları (hepsini program doldurur)
+TABLE_NOTE_DISTANCE = [
+    "{first} NOKTASI VE {last} NOKTASI ARASI EN KISA MESAFE: /",
+    "Minimum distance between point {first} and point {last}: ({dist} mm)"]
+TABLE_NOTE_PLANES = [
+    "KOORDİNAT DÜZLEMİ TANIMLARI / Coordinate Plane Definitions :",
+    "",
+    "1) {p1} KOORDİNAT DÜZLEMİ {first}, {a} VE {b} NOKTALARINDAN GEÇEN BİR DÜZLEMDİR.",
+    "Coordinate plane {p1} is a plane passing through points {first}, {a} and {b}.",
+    "",
+    "2) {p2} KOORDİNAT DÜZLEMİ {first}-{line} DOĞRUSUNA DİK VE {first} NOKTASINDAN GEÇEN BİR DÜZLEMDİR.",
+    "Coordinate plane {p2} is a plane perpendicular to line {first}-{line} and passing through point {first}.",
+    "",
+    "3) {p3} KOORDİNAT DÜZLEMİ {p1} VE {p2} KOORDİNAT DÜZLEMLERİNE DİK VE {first} NOKTASINDAN GEÇEN BİR DÜZLEMDİR.",
+    "Coordinate plane {p3} is a plane perpendicular to planes {p1} and {p2} and passing through point {first}."]
+
+# Tablo hücrelerinin sığdırma yöntemi (NX: Cell Settings > Fit Methods)
+# Journal'da kaydedilen: AutoSizeRow + AutoSizeText
+# Yazı boyu sabit kalsın, sütun genişlesin istersen: ["AutoSizeRow", "AutoSizeColumn"]
+TABLE_FIT_METHODS = ["AutoSizeRow", "AutoSizeText"]
+
+# .dlx dosyasının adı (bu .py ile AYNI klasörde olmalı)
+DLX_NAME = "tube_c.dlx"
+
+def script_folder():
+    # Bu .py dosyasının bulunduğu klasör
+    try:
+        return os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        return os.path.dirname(os.path.abspath(sys.argv[0]))
+
+class Deep_test:
+    # static class members
+    theSession = None
+    theUI = None
+
+    def __init__(self):
+        try:
+            self.theSession = NXOpen.Session.GetSession() #type: NXOpen.Session
+            self.theUI = NXOpen.UI.GetUI()
+            self.ufs = NXOpen.UF.UFSession.GetUFSession()
+            self.theDlxFileName = os.path.join(script_folder(), DLX_NAME)
+            if not os.path.isfile(self.theDlxFileName):
+                raise Exception("DLX file not found:\n" + self.theDlxFileName +
+                                "\nPut the .dlx file in the same folder as the .py file, or correct DLX_NAME.")
+            self.theDialog = self.theUI.CreateDialog(self.theDlxFileName)
+            self.theDialog.AddApplyHandler(self.apply_cb)
+            self.theDialog.AddOkHandler(self.ok_cb)
+            self.theDialog.AddUpdateHandler(self.update_cb)
+            self.theDialog.AddInitializeHandler(self.initialize_cb)
+            self.theDialog.AddDialogShownHandler(self.dialogShown_cb)
+            self.workPart = self.theSession.Parts.Work
+
+        except Exception as ex:
+
+            raise ex
+
+    def Show(self):
+        try:
+            self.theDialog.Show()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+    def Dispose(self):
+        try:
+            self.clear_highlight()
+        except Exception:
+            pass
+        if self.theDialog != None:
+            self.theDialog.Dispose()
+            self.theDialog = None
+
+    def initialize_cb(self):
+        try:
+            top = self.theDialog.TopBlock
+            self.coord_system0 = top.FindBlock("coord_system0")
+            self.PointSelection = top.FindBlock("PointSelection")
+            self.pathCurves = self.find_optional("pathCurves")   # Faz 2: Tube path eğrileri
+            self.set_point_filter()   # "Noktaları Seç" sadece point seçsin
+            self.tubeBody = self.find_optional("tubeBody")       # Faz 3: Tube gövdesi
+            self.set_body_filter()
+            self.toggle0 = top.FindBlock("toggle0")          # Koordinat tablosu
+            self.string0 = top.FindBlock("string0")          # Sürüm etiketi (salt okunur)
+            # v1.4 ile eklenen bloklar (DLX'te yoksa None kalır, kod yine çalışır)
+            self.noteToggle = self.find_optional("noteToggle")
+            self.autoSortToggle = self.find_optional("autoSortToggle")
+            self.pointList = self.find_optional("pointList")
+            self.tablePoint = self.find_optional("tablePoint")
+            self.tolerance = self.find_optional("tolerance")
+            self.noteOffset = self.find_optional("noteOffset")
+            self.refPoints = self.find_optional("refPoints")
+            self.plainPoints = self.find_optional("plainPoints")
+            self.tolOverrides = self.find_optional("tolOverrides")
+            self.noteView = self.find_optional("noteView")
+            self.radiusValues = self.find_optional("radiusValues")
+            self.excelButton = self.find_optional("excelButton")   # v1.17: anında Excel'de aç
+            # Sıra düğmeleri (DLX'te varsa)
+            self.btnUp = self.find_optional("btnUp")
+            self.btnDown = self.find_optional("btnDown")
+            self.btnStart = self.find_optional("btnStart")
+            self.btnRemove = self.find_optional("btnRemove")
+            self.btnReset = self.find_optional("btnReset")
+
+            if self.string0 is not None:
+                self.string0.Value = VERSION
+            self.list_ready = False  # Tree List sütunları dialogShown_cb'de eklenir
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+    def dialogShown_cb(self):
+        try:
+            # Sürüm etiketi burada da yazılır: NX, "Retain Value" açık alanlara
+            # bir önceki çalıştırmanın değerini initialize_cb'den SONRA geri yüklüyor
+            if self.string0 is not None:
+                self.string0.Value = VERSION
+            # Tree List ancak dialog göründükten sonra düzenlenebilir
+            self.setup_point_list()
+            self.refresh_point_list()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+    def apply_cb(self):
+        errorCode = 0
+        try:
+            selected_coord_system = self.coord_system0.GetSelectedObjects()
+
+            # Faz 3 (gövde) veya Faz 2 (path eğrileri): noktalar eğrilerden hesaplanır
+            curves, phase = self.source_curves() if self.is_faz2() else ([], None)
+            if curves:
+                if not selected_coord_system:
+                    raise Exception("Select a coordinate system (CSYS).")
+                cs = selected_coord_system[0]
+                rows, report = self.build_rows_from_curves(curves, cs.Origin, cs.Orientation,
+                                                           self.get_ordered_points())
+                if phase == "Phase 3":
+                    report[0] = report[0].replace("Phase 2 (path)", "Phase 3 (tube body)")
+                    if self._faz3_unit_note:
+                        report.insert(1, self._faz3_unit_note)
+                    if self.selected_path_curves():
+                        report.insert(1, "WARNING: Both a tube body and path curves are selected. The body (Phase 3) "
+                                         "was used, the selected path curves were IGNORED. If they belong to "
+                                         "different tubes, clear one of the selections.")
+                return self.create_outputs(rows, report)
+
+            selected_points = self.get_ordered_points()
+            if not selected_points:
+                raise Exception("Select points (Phase 1), tube path curves (Phase 2) or a tube body (Phase 3).")
+            if not selected_coord_system:
+                raise Exception("Select a coordinate system (CSYS).")
+            if selected_points and selected_coord_system:
+                # Koordinat sistemini al
+                coord_system = selected_coord_system[0]
+                origin = coord_system.Origin
+                orientation = coord_system.Orientation
+
+                # Noktaların koordinatlarını koordinat sistemine göre dönüştür
+                return self.print_transformed_points_table(selected_points, origin, orientation)
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            errorCode = 1
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return errorCode
+
+    def update_cb(self, block):
+        try:
+            # Nokta seçimi, CSYS veya sıralama değişince listeyi yenile
+            # "Excel'de Aç" düğmesi: tablo oluşturmadan, listedeki değerlerle
+            eb = getattr(self, "excelButton", None)
+            if eb is not None and block == eb:
+                try:
+                    path = self.open_in_excel()
+                    self.log("Opened in Excel: " + path)
+                except Exception as ex:
+                    self.theUI.NXMessageBox.Show("Excel", NXOpen.NXMessageBox.DialogType.Warning, str(ex))
+                return 0
+            # Not: blokları == ile karşılaştır (NX her çağrıda farklı nesne verebilir)
+            buttons = [(self.btnUp, self.MENU_UP), (self.btnDown, self.MENU_DOWN),
+                       (self.btnStart, self.MENU_START), (self.btnRemove, self.MENU_REMOVE),
+                       (self.btnReset, self.MENU_RESET)]
+            action = next((a for b, a in buttons if b is not None and block == b), None)
+            if action is not None:
+                i = getattr(self, "_selected_index", None)
+                if not i and action != self.MENU_RESET:
+                    self.theUI.NXMessageBox.Show("Point List", NXOpen.NXMessageBox.DialogType.Information,
+                                                 "Select a point in the list first.")
+                else:
+                    self.apply_list_action(action, i)
+                return 0
+            if block is self.autoSortToggle and block is not None:
+                self.order_override = None   # sıralama değişti: elle yapılan düzeltmeyi sıfırla
+            tb = getattr(self, "tubeBody", None)
+            if tb is not None and block == tb:
+                self._faz3_cache = None      # gövde yeniden seçildi: baştan oku
+                self._seen_notes = set()
+            if block in (self.coord_system0, self.pathCurves, tb) and block is not None:
+                self.fit_order = {}          # tüp veya yön değişti: elle verilen sıra geçersiz
+            if block in (self.pathCurves, tb) and block is not None:
+                self.fit_attach = {}         # başka tüp: seçilen bağlantılar geçersiz
+            if block in (self.coord_system0, self.PointSelection, self.pathCurves,
+                         getattr(self, "tubeBody", None), self.autoSortToggle,
+                         self.refPoints, self.plainPoints, self.tolOverrides, self.tolerance,
+                         self.radiusValues):
+                self.refresh_point_list()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return 0
+
+    # ------------------------------------------------------------------
+    # v1.4 yardımcı fonksiyonlar
+    # ------------------------------------------------------------------
+    def set_point_filter(self):
+        # "Noktaları Seç" alanının seçim filtresini sadece Point yapar.
+        # Olmazsa dialog yine çalışır (nokta olmayan seçimleri kod zaten atlar).
+        try:
+            point_type = getattr(NXOpen.UF.UFConstants, "UF_point_type", 2)
+            try:
+                mask = NXOpen.Selection.MaskTriple(point_type, 0, 0)
+            except Exception:
+                mask = NXOpen.Selection.MaskTriple()
+                mask.Type, mask.Subtype, mask.SolidBodySubtype = point_type, 0, 0
+            self.PointSelection.SetSelectionFilter(
+                NXOpen.Selection.SelectionAction.ClearAndEnableSpecific, [mask])
+        except Exception as ex:
+            self.log(f"[filter] Point filter could not be set: {ex}")
+
+    def find_optional(self, block_id):
+        # DLX'te olmayan blok için hata vermez, None döner
+        try:
+            return self.theDialog.TopBlock.FindBlock(block_id)
+        except Exception:
+            return None
+
+    def toggle_value(self, block, default):
+        return block.Value if block is not None else default
+
+    def double_value(self, block, default):
+        return block.Value if block is not None else default
+
+    def get_csys(self):
+        sel = self.coord_system0.GetSelectedObjects()
+        if sel:
+            return sel[0].Origin, sel[0].Orientation
+        return None, None
+
+    def get_ordered_points(self):
+        # Sadece nokta olan nesneleri al (Coordinates özelliği olmayanları atla)
+        objs = []
+        for o in self.PointSelection.GetSelectedObjects():
+            try:
+                o.Coordinates
+                objs.append(o)
+            except Exception:
+                pass
+        # Sağ tık menüsüyle elle düzeltilmiş bir sıra varsa onu kullan
+        override = getattr(self, "order_override", None)
+        if override is not None:
+            by_tag = {o.Tag: o for o in objs}
+            ordered = [by_tag[t] for t in override if t in by_tag]
+            known = set(override)
+            ordered += [o for o in objs if o.Tag not in known]   # sonradan seçilenler sona
+            return ordered
+        if self.toggle_value(self.autoSortToggle, False) and len(objs) > 2:
+            objs = self.sort_nearest(objs)
+        return objs
+
+    @staticmethod
+    def sort_nearest(objs):
+        # İlk seçilen nokta başlangıç; her adımda en yakın noktaya geçer
+        ordered = [objs[0]]
+        rest = list(objs[1:])
+        while rest:
+            last = ordered[-1].Coordinates
+            nxt = min(rest, key=lambda o: (o.Coordinates.X - last.X) ** 2 +
+                                          (o.Coordinates.Y - last.Y) ** 2 +
+                                          (o.Coordinates.Z - last.Z) ** 2)
+            ordered.append(nxt)
+            rest.remove(nxt)
+        return ordered
+
+    @staticmethod
+    def fmt(val):
+        v = round(val, 2)
+        if v == 0.0:
+            v = 0.0  # -0.00 → 0.00
+        return f"{v:.2f}".replace(".", ",")
+
+    def setup_point_list(self):
+        if self.pointList is None or self.list_ready:
+            return
+        if not hasattr(self.pointList, "SetListItems"):  # Tree List ise sütun ekle
+            for i, title in enumerate(["No", "X", "Y", "Z", "Tol.", "R", "Type"]):
+                self.pointList.InsertColumn(i, title, 70 if i in (0, 4) else 90)
+                # Başlığa tıklayınca liste yeniden sıralanmasın: sıra hep P1, P2... kalsın
+                try:
+                    self.pointList.SetColumnSortable(i, False)
+                except Exception as ex:
+                    self.log(f"[list] column sorting could not be disabled: {ex}")
+            # Satıra tıklayınca vurgula, sağ tıkta menü göster
+            for setter, handler in (("SetOnSelectHandler", self.on_tree_select),
+                                    ("SetOnMenuHandler", self.on_tree_menu),
+                                    ("SetOnMenuSelectionHandler", self.on_tree_menu_select)):
+                try:
+                    getattr(self.pointList, setter)(handler)
+                except Exception as ex:
+                    self.log(f"[list] {setter} could NOT be connected: {ex}")
+        self.list_ready = True
+
+    # ------------------------------------------------------------------
+    # v1.11 Listeden vurgulama ve sağ tık menüsü
+    # ------------------------------------------------------------------
+    MENU_UP, MENU_DOWN, MENU_START, MENU_REMOVE, MENU_RESET = 1, 2, 3, 4, 5
+    MENU_AT_START, MENU_AT_END, MENU_ON_TUBE, MENU_AUTO = 6, 7, 8, 9    # Faz 2/3: nokta neye bağlı
+
+    def log(self, msg):
+        # Teşhis mesajı: Listing penceresine yazar
+        try:
+            lw = self.theSession.ListingWindow
+            lw.Open()
+            lw.WriteLine(msg)
+        except Exception:
+            pass
+
+    @staticmethod
+    def node_index(node):
+        # "P7" → 7 (1'den başlar)
+        try:
+            return int(str(node.DisplayText).strip().upper().lstrip("P"))
+        except Exception:
+            return None
+
+    def clear_highlight(self):
+        for p in getattr(self, "_highlighted", []):
+            try:
+                p.Unhighlight()
+            except Exception:
+                pass
+        self._highlighted = []
+        self.erase_marks()
+
+    def on_tree_select(self, tree, node, column_id, selected):
+        if self.is_faz2():
+            self.highlight_faz2_rows(tree, node, selected)
+            return
+        if selected:
+            self._selected_index = self.node_index(node)
+        try:
+            self.clear_highlight()
+            if not selected:
+                return
+            pts = self.get_ordered_points()
+            # Çoklu seçimde seçili tüm satırlar
+            nodes = []
+            try:
+                nodes = list(tree.GetSelectedNodes())
+            except Exception:
+                nodes = [node]
+            chosen = []
+            for n in nodes:
+                i = self.node_index(n)
+                if i and 1 <= i <= len(pts):
+                    chosen.append(pts[i - 1])
+            chosen_tags = {c.Tag for c in chosen}
+            # Nokta seçme adımı açıkken NX tüm seçili noktaları vurgular. Diğerlerinin
+            # vurgusunu kaldırıp sadece tıklananı vurgula. Seçim listesi DEĞİŞMEZ,
+            # sadece ekrandaki görünüm değişir.
+            for p in pts:
+                if p.Tag not in chosen_tags:
+                    try:
+                        p.Unhighlight()
+                    except Exception:
+                        pass
+            for c in chosen:
+                c.Highlight()
+                self._highlighted.append(c)
+        except Exception as ex:
+            self.log(f"[list] highlight error: {ex}")
+
+    def highlight_faz2_rows(self, tree, node, selected):
+        # Faz 2: köşe → yay, path ucu → ilk/son doğru, fitting → seçilen point vurgulanır
+        try:
+            self.clear_highlight()
+            if not selected:
+                return
+            rows = self.current_rows()
+            try:
+                nodes = list(tree.GetSelectedNodes())
+            except Exception:
+                nodes = [node]
+            chosen, picked = [], []
+            for n in nodes:
+                i = self.node_index(n)
+                if i and 1 <= i <= len(rows):
+                    picked.append(rows[i - 1])
+                    if rows[i - 1].get("obj") is not None:
+                        chosen.append(rows[i - 1]["obj"])
+            chosen_tags = {getattr(c, "Tag", id(c)) for c in chosen}
+            # seçim adımının genel vurgusunu kaldır (seçimler değişmez)
+            others = self.selected_path_curves() + list(self.get_ordered_points())
+            body = self.selected_tube_body()
+            if body is not None:
+                others.append(body)
+                # Faz 3: path eğrileri görünmez; gövdenin ilgili yüzey/kenarlarını kullan
+                chosen = [r["obj"] for r in picked if r["kind"] == "fit" and r.get("obj") is not None]
+                for r in picked:
+                    chosen += self.body_parts_of_row(body, rows, r)
+                chosen_tags = {getattr(c, "Tag", id(c)) for c in chosen}
+            for o in others:
+                if getattr(o, "Tag", id(o)) not in chosen_tags:
+                    try:
+                        o.Unhighlight()
+                    except Exception:
+                        pass
+            for c in chosen:
+                try:
+                    c.Highlight()
+                    self._highlighted.append(c)
+                except Exception:
+                    if body is None:
+                        raise
+            if body is not None:
+                self.draw_marks(picked, body)
+        except Exception as ex:
+            self.log(f"[list] highlight error: {ex}")
+
+    # ---- v1.25 Faz 3 vurgusu ----
+    MARK_RADIUS = 4.0      # mm: noktanın çevresine çizilen geçici daire (sheet üzerinde)
+    MARK_COLOR = 186       # NX renk numarası (varsayılan palette kırmızı)
+
+    def body_parts_of_row(self, body, rows, row):
+        # Köşe → büküm yüzeyi (ve kenarları), path ucu → uç kenarı. Bulunamazsa [].
+        # Her kenar köşesi en yakın path ek yerine bağlanır, ona göre seçilir.
+        if row["kind"] == "fit":
+            return []
+        try:
+            ends = {"kose": lambda r: [r["seg"]["p0"], r["seg"]["p1"]],
+                    "uc": lambda r: [self._v(r["abs"])], "fit": lambda r: []}
+            joints = [p for r in rows for p in ends[r["kind"]](r)]
+            wanted = {min(range(len(joints)), key=lambda k: self._dist(joints[k], p))
+                      for p in ends[row["kind"]](row)}
+            def joints_of(edge):
+                return {min(range(len(joints)), key=lambda k: self._dist(joints[k], self._v(v)))
+                        for v in edge.GetVertices()}
+            parts = [e for e in body.GetEdges() if joints_of(e) <= wanted]
+            if row["kind"] == "kose":
+                for f in body.GetFaces():
+                    near = set().union(*[joints_of(e) for e in f.GetEdges()])
+                    if near == wanted:
+                        parts.append(f)
+            return parts
+        except Exception:
+            return []
+
+    def uf_enum(self, group, name, *wanted):
+        # UF enum üyesi; ad yazımı NX sürümüne göre değişebiliyor (UseWorkView / USE_WORK_VIEW)
+        for holder in (getattr(getattr(NXOpen.UF, group, None), name, None),
+                       getattr(NXOpen.UF, group + name, None)):
+            for member in dir(holder) if holder is not None else ():
+                if member.replace("_", "").lower() in wanted:
+                    return getattr(holder, member)
+        raise Exception(f"NXOpen.UF.{group}.{name}: {wanted[0]} not found")
+
+    def on_drawing(self):
+        # Ekranda drawing sheet mi var, model mi?
+        try:
+            return self.ufs.Draw.AskDisplayState() == 2
+        except Exception:
+            return self.workPart.DrawingSheets.CurrentDrawingSheet is not None
+
+    def draw_marks(self, picked, body):
+        # Seçilen satırları geçici çizgilerle gösterir (part'a hiçbir şey eklenmez)
+        try:
+            props = self.ufs.Obj.AskDisplayProperties(body.Tag)
+            for field in ("Color", "color"):
+                if hasattr(props, field):
+                    setattr(props, field, self.MARK_COLOR)
+            work_view = self.uf_enum("Disp", "ViewType", "useworkview", "ufdispuseworkview")
+            if self.on_drawing():
+                name = self.noteView.Value.strip() if self.noteView is not None else ""
+                view = self.get_drafting_view(name or None)
+                to_screen = lambda p: self._v(self.model_to_drawing(view, NXOpen.Point3d(*p)))
+            else:
+                to_screen = lambda p: p
+            R = self.MARK_RADIUS
+            for r in picked:
+                c = to_screen(self._v(r["abs"]))
+                lines = [[(c[0] + R * math.cos(k * math.pi / 12), c[1] + R * math.sin(k * math.pi / 12), c[2])
+                          for k in range(25)]]
+                if r.get("seg"):
+                    lines.append([to_screen(p) for p in self._arc_samples(r["seg"], 24)])
+                for pts in lines:
+                    for a, b in zip(pts, pts[1:]):
+                        self._marks_on = True
+                        self.ufs.Disp.DisplayTemporaryLine(0, work_view, list(a), list(b), props)
+        except Exception as ex:
+            if not getattr(self, "_mark_error", False):     # aynı mesajı her tıklamada yazma
+                self._mark_error = True
+                self.log(f"[list] temporary mark could not be drawn: {ex}")
+
+    def erase_marks(self):
+        if not getattr(self, "_marks_on", False):
+            return
+        self._marks_on = False
+        try:
+            self.ufs.Disp.Refresh()
+        except Exception as ex:
+            self.log(f"[list] temporary mark could not be erased (press F5): {ex}")
+
+    def on_tree_menu(self, tree, node, column_id):
+        if self.is_faz2():
+            # Büküm sırası path'ten gelir; menü sadece fitting/port noktalarında açılır
+            try:
+                rows, i = self.current_rows(), self.node_index(node)
+                if not i or i > len(rows) or rows[i - 1]["kind"] != "fit":
+                    return
+                items = ((self.MENU_AT_START, "Attach to tube start (P1 side)"),
+                         (self.MENU_AT_END, "Attach to tube end (last point side)"),
+                         (self.MENU_ON_TUBE, "Attach to tube side (boss / branch)"),
+                         (self.MENU_AUTO, "Attach automatically"))
+                if self.fit_group(rows, i):
+                    items = ((self.MENU_UP, "Move up"), (self.MENU_DOWN, "Move down"),
+                             (self.MENU_RESET, "Reset order")) + items
+            except Exception:
+                return
+        else:
+            items = ((self.MENU_UP, "Move up"), (self.MENU_DOWN, "Move down"),
+                     (self.MENU_START, "Start from here (auto sort)"),
+                     (self.MENU_REMOVE, "Remove from list"), (self.MENU_RESET, "Reset order"))
+        try:
+            if node is None or self.node_index(node) is None:
+                return
+            menu = tree.CreateMenu()
+            for item_id, text in items:
+                try:
+                    menu.AddMenuItem(item_id, text)
+                except TypeError:
+                    menu.AddMenuItem(item_id, text, "")
+            tree.SetMenu(menu)   # menu.Dispose() çağrılmıyor: menü gösterilmeden kapanıyordu
+            self._last_menu = menu
+        except Exception as ex:
+            self.theUI.NXMessageBox.Show("Point List", NXOpen.NXMessageBox.DialogType.Warning,
+                                         "Right-click menu could not be opened: " + str(ex))
+
+    def on_tree_menu_select(self, tree, node, menu_item_id):
+        self.apply_list_action(menu_item_id, self.node_index(node))
+
+    @staticmethod
+    def fit_group(rows, i):
+        # i. satır bir uçtaki fitting/port grubundaysa ve grupta en az 2 nokta varsa
+        # grubun (ilk, son) satır numaraları, değilse None
+        ends = [k for k, r in enumerate(rows, 1) if r.get("kind") == "uc"]
+        if not i or len(ends) != 2:
+            return None
+        for a, b in ((1, ends[0] - 1), (ends[1] + 1, len(rows))):
+            if a <= i <= b and b > a:
+                return a, b
+        return None
+
+    def attach_fit_row(self, action, i):
+        # Noktanın neye bağlı olduğunu kaydeder. "Start" tabloda P1 tarafıdır; tablo
+        # zincire göre ters yöndeyse zincirin sonuna karşılık gelir.
+        rows = self.current_rows()
+        if not i or i > len(rows) or rows[i - 1]["kind"] != "fit":
+            return
+        tag = rows[i - 1]["obj"].Tag
+        self.fit_attach = dict(getattr(self, "fit_attach", {}))
+        flipped = getattr(self, "_table_reversed", False)
+        side = {self.MENU_AT_START: "end" if flipped else "start",
+                self.MENU_AT_END: "start" if flipped else "end", self.MENU_ON_TUBE: "tube"}.get(action)
+        if side:
+            self.fit_attach[tag] = side
+        else:
+            self.fit_attach.pop(tag, None)
+        self.clear_highlight()
+        self.refresh_point_list()
+
+    def move_fit_row(self, action, i):
+        # Faz 2/3: fitting/port noktasını kendi grubunda bir sıra taşır
+        if action == self.MENU_RESET:
+            self.fit_order = {}
+        else:
+            rows = self.current_rows()
+            group = self.fit_group(rows, i)
+            j = i + {self.MENU_UP: -1, self.MENU_DOWN: 1}.get(action, 0) if i else 0
+            if group is None or j == i or not group[0] <= j <= group[1]:
+                return
+            tags = [r["obj"].Tag for r in rows[group[0] - 1:group[1]]]
+            a, b = i - group[0], j - group[0]
+            tags[a], tags[b] = tags[b], tags[a]
+            self.fit_order = dict(getattr(self, "fit_order", {}))
+            self.fit_order.update({t: k for k, t in enumerate(tags)})
+            self._selected_index = j
+        self.clear_highlight()
+        self.refresh_point_list()
+
+    def apply_fit_order(self, items):
+        # Elle verilen sırayı uygular. Gruba yeni nokta eklendiyse o grup otomatik sıraya döner.
+        order = getattr(self, "fit_order", None)
+        if not order:
+            return items
+        ends = [k for k, q in enumerate(items) if q["kind"] == "uc"]
+        for a, b in ((0, ends[0]), (ends[1] + 1, len(items))):
+            tags = [getattr(q.get("obj"), "Tag", None) for q in items[a:b]]
+            if tags and sorted(order.get(t, -1) for t in tags) == list(range(len(tags))):
+                items[a:b] = sorted(items[a:b], key=lambda q: order[q["obj"].Tag])
+        return items
+
+    def apply_list_action(self, menu_item_id, i):
+        # Menüden veya düğmelerden gelen sıra işlemleri (i: 1'den başlayan satır no)
+        try:
+            if self.is_faz2():
+                if menu_item_id in (self.MENU_AT_START, self.MENU_AT_END, self.MENU_ON_TUBE, self.MENU_AUTO):
+                    self.attach_fit_row(menu_item_id, i)
+                else:
+                    self.move_fit_row(menu_item_id, i)
+                return
+            pts = self.get_ordered_points()
+            if not i or not (1 <= i <= len(pts)):
+                return
+            k = i - 1
+            if menu_item_id == self.MENU_UP and k > 0:
+                pts[k - 1], pts[k] = pts[k], pts[k - 1]
+            elif menu_item_id == self.MENU_DOWN and k < len(pts) - 1:
+                pts[k + 1], pts[k] = pts[k], pts[k + 1]
+            elif menu_item_id == self.MENU_START:
+                rest = pts[:k] + pts[k + 1:]
+                pts = self.sort_nearest([pts[k]] + rest)
+            elif menu_item_id == self.MENU_REMOVE:
+                removed = pts.pop(k)
+                try:
+                    removed.Unhighlight()
+                except Exception:
+                    pass
+                remain = [o for o in self.PointSelection.GetSelectedObjects() if o.Tag != removed.Tag]
+                self.PointSelection.SetSelectedObjects(remain)
+            elif menu_item_id == self.MENU_RESET:
+                self.order_override = None
+                self.refresh_point_list()
+                return
+            else:
+                return
+            self.order_override = [p.Tag for p in pts]
+            self.clear_highlight()
+            self.refresh_point_list()
+            # Taşınan nokta seçili kalsın (art arda yukarı/aşağı basılabilsin)
+            if menu_item_id == self.MENU_UP and k > 0:
+                self._selected_index = k
+            elif menu_item_id == self.MENU_DOWN and k < len(pts) - 1:
+                self._selected_index = k + 2
+            elif menu_item_id == self.MENU_START:
+                self._selected_index = 1
+            else:
+                self._selected_index = None
+        except Exception as ex:
+            self.theUI.NXMessageBox.Show("Point List", NXOpen.NXMessageBox.DialogType.Warning,
+                                         "Operation failed: " + str(ex))
+
+    @classmethod
+    def unresolved_text(cls, rows):
+        # Neye bağlı olduğu bilinmeyen noktalar için mesaj, yoksa None
+        bad = [f"P{i} {cls.fmt_pt(cls._v(r['abs']))}, " + f"{r['away']:.2f}".replace(".", ",") + " mm from the axis"
+               for i, r in enumerate(rows, 1) if r.get("side") == "?"]
+        if not bad:
+            return None
+        return ("F2: It is not clear where these points belong:\n" + "\n".join(bad) +
+                "\nRight-click the row marked '?' in the list and select what the point is attached to. "
+                "If the point is wrong, remove it from the selection.")
+
+    @staticmethod
+    def row_type(row):
+        # Listedeki Type sütunu
+        if row.get("side"):
+            return "On tube" if row["side"] == "tube" else "?"
+        if row.get("port"):
+            return "Port"
+        return {"fit": "Fitting", "uc": "Path end", "kose": "Corner"}.get(row.get("kind"), "Point")
+
+    def refresh_point_list(self):
+        if self.pointList is None or not getattr(self, "list_ready", False):
+            return
+        try:
+            origin, orientation = self.get_csys()
+            rows = []
+            # Tablo ile aynı nokta listesi (KAYNAK katmanı)
+            try:
+                point_rows = self.current_rows()
+                for note in getattr(self, "_source_notes", []) + [self.unresolved_text(point_rows)]:
+                    # aynı uyarıyı bir kez yaz
+                    if note and note not in self.__dict__.setdefault("_seen_notes", set()):
+                        self._seen_notes.add(note)
+                        self.log("[list] " + note)
+            except Exception as ex:
+                point_rows = []
+                # Seçim sürerken (zincir yarımken) aynı uyarıyı tekrar tekrar yazma
+                msg = str(ex)
+                if msg != getattr(self, "_last_preview_error", None):
+                    self._last_preview_error = msg
+                    self.log("[list] Preview: " + msg + "  (goes away when the selection is complete)")
+            try:
+                rules = self.get_point_rules(point_rows, strict=False)
+            except Exception:
+                rules = None  # yazım hatası varsa önizlemede "?" göster
+            for i, r in enumerate(point_rows, start=1):
+                x, y, z = r["local"]
+                if rules is None:
+                    tip, rtext = "?", "?"
+                else:
+                    kind, tol = self.point_kind(i, rules, r.get("default"))
+                    tip = {"ref": "Ref", "plain": "-"}.get(kind) or ("±" + self.fmt(tol))
+                    rtext = self.radius_text(i, rules, r["radius"])
+                rows.append((f"P{i}", self.fmt(x), self.fmt(y), self.fmt(z), tip, rtext, self.row_type(r)))
+
+            t = self.pointList
+            if hasattr(t, "SetListItems"):
+                # List Box bloğu kullanılıyorsa: tek sütun, hizalı metin
+                t.SetListItems(["{:<5}{:>10}{:>10}{:>10}{:>8}{:>16}  {}".format(*r) for r in rows])
+                return
+
+            # Tree List bloğu
+            node = t.RootNode
+            while node is not None:
+                nxt = node.NextSiblingNode
+                t.DeleteNode(node)
+                node = nxt
+            opt = NXOpen.BlockStyler.Tree.NodeInsertOption.Last
+            for r in rows:
+                node = t.CreateNode(r[0])
+                self.insert_root_node(t, node, opt)
+                for col in (1, 2, 3, 4, 5, 6):
+                    node.SetColumnDisplayText(col, r[col])
+        except Exception as ex:
+            # Liste çalışmazsa ana işi engellemesin: listeyi kapat, bir kez uyar
+            self.pointList = None
+            self.theUI.NXMessageBox.Show("Point List", NXOpen.NXMessageBox.DialogType.Warning,
+                "The point list cannot be shown and has been turned off.\n"
+                "The table and point numbers still work normally.\n\nError: " + str(ex))
+
+    def insert_root_node(self, t, node, opt):
+        # Üst seviyeye satır ekler. "Boş node" NX sürümüne göre farklı yazılıyor,
+        # çalışan ilk yöntem hatırlanır.
+        if getattr(self, "_insert_way", None) is not None:
+            return self._insert_way(t, node, opt)
+        ways = []
+        null_node = getattr(NXOpen.BlockStyler.Node, "Null", None)
+        if null_node is not None:
+            ways.append(lambda t, n, o: t.InsertNode(n, null_node, null_node, o))
+        ways.append(lambda t, n, o: t.InsertNode(n, None, None, o))
+        last_err = None
+        for way in ways:
+            try:
+                way(t, node, opt)
+                self._insert_way = way
+                return
+            except Exception as ex:
+                last_err = ex
+        raise last_err
+
+    # ------------------------------------------------------------------
+    # v1.6 Referans / toleranslı / toleranssız hücre biçimi
+    # ------------------------------------------------------------------
+    # ---- v1.23 özel kodlar ----
+    #   ALL = bütün noktalar, FIRST / LAST = ilk / son nokta
+    #   FIT = seçilen fitting noktaları, END = path uçları, CORNER = köşeler (Faz 2 ve 3)
+    #   ! = hariç tut:  "ALL !1"
+    GROUP_CODES = {"FIT": "fit", "END": "uc", "CORNER": "kose"}
+
+    @staticmethod
+    def rule_context(rows, strict=True):
+        # Kodların hangi noktalara denk geldiğini bulmak için satırların özeti.
+        # strict=False (önizleme): seçim yarımken "eşleşen nokta yok" hatası verme
+        return {"count": len(rows), "kinds": [r.get("kind") for r in rows],
+                "radii": {i: r["radius"] for i, r in enumerate(rows, 1) if r.get("radius") is not None},
+                "strict": strict}
+
+    @staticmethod
+    def _norm_code(tok):
+        # Büyük/küçük harf ve Türkçe i/ı farkını yok say ("FİT" → "FIT")
+        return tok.replace("ı", "i").replace("İ", "I").upper()
+
+    @classmethod
+    def _expand_token(cls, tok, field_name, ctx):
+        # Tek bir yazımı (5, P5, 3-9, 3-LAST, ALL, FIT ...) nokta numaralarına çevirir
+        count = ctx["count"] if ctx else None
+        def number(t):
+            if ctx and t in ("FIRST", "LAST"):
+                return 1 if t == "FIRST" else count
+            return int(t.lstrip("P"))
+        t = cls._norm_code(tok)
+        if ctx and t == "ALL":
+            return set(range(1, count + 1))
+        if ctx and t in ("FIRST", "LAST") and count == 0:
+            return set()
+        if ctx and t in cls.GROUP_CODES:
+            if count and not any(ctx["kinds"]):
+                raise Exception(f"'{field_name}' field: '{t}' works only in Phase 2 and 3.\n"
+                                "In Phase 1 use point numbers, ALL, FIRST or LAST.")
+            nums = {i for i, k in enumerate(ctx["kinds"], 1) if k == cls.GROUP_CODES[t]}
+            if not nums and ctx["strict"]:
+                raise Exception(f"'{field_name}' field: there is no '{t}' point in the table.")
+            return nums
+        try:
+            if "-" in t:
+                a, b = t.split("-", 1)
+                first, last = number(a), number(b)
+                if first > last:
+                    raise ValueError
+                return set(range(first, last + 1))
+            return {number(t)}
+        except ValueError:
+            raise Exception(f"'{field_name}' field: invalid value '{tok}'\n"
+                            "Example: 2, 10  or  3-9  or  ALL !1\n"
+                            "Codes: ALL, FIRST, LAST, FIT, END, CORNER")
+
+    @classmethod
+    def split_points(cls, text, field_name, ctx=None):
+        # Dönüş: (yazılan noktalar, "!" ile hariç tutulanlar)
+        text = re.sub(r"\s*-\s*", "-", (text or "").strip())      # "3 - 9" → "3-9"
+        text = re.sub(r"\s*!\s*", " !", text)                    # "ALL!1", "ALL ! 1" → "ALL !1"
+        include, exclude = set(), set()
+        for tok in re.split(r"[,;\s]+", text):
+            if not tok:
+                continue
+            if tok.startswith("!"):
+                nums = cls._expand_token(tok[1:], field_name, ctx)
+                wrong = [n for n in nums if ctx and not 1 <= n <= ctx["count"]]
+                if wrong and ctx["strict"]:
+                    raise Exception(f"'{field_name}' field: '{tok}' does not exist. "
+                                    f"The table has {ctx['count']} points.")
+                exclude |= nums
+            else:
+                include |= cls._expand_token(tok, field_name, ctx)
+        return include, exclude
+
+    @classmethod
+    def parse_point_list(cls, text, field_name, ctx=None):
+        # "2, 10", "3-9" veya "ALL !1" gibi yazımları nokta numarası kümesine çevirir
+        include, exclude = cls.split_points(text, field_name, ctx)
+        if exclude and not re.sub(r"!\s*[^,;\s]+", "", text).strip(" ,;"):
+            raise Exception(f"'{field_name}' field: '!' only removes points, nothing is selected.\n"
+                            "Example: ALL !1")
+        return include - exclude
+
+    @classmethod
+    def _by_priority(cls, entries):
+        # Aynı alanda: ALL < FIT/END/CORNER < numara, FIRST, LAST. Sonra işlenen kazanır.
+        def rank(entry):
+            toks = [cls._norm_code(t) for t in re.split(r"[,\s]+", re.sub(r"!\s*[^,\s]+", " ", entry[0])) if t]
+            return 0 if "ALL" in toks else 1 if any(t in cls.GROUP_CODES for t in toks) else 2
+        return sorted(entries, key=rank)
+
+    @classmethod
+    def parse_tol_overrides(cls, text, ctx=None):
+        # "11=0,5; 12-14=0,3" → {11: 0.5, 12: 0.3, 13: 0.3, 14: 0.3};  "CORNER=1; LAST=0,5"
+        entries = []
+        for part in re.split(r"[;\n]+", re.sub(r"[ \t]*=[ \t]*", "=", text or "")):
+            part = part.strip()
+            while part:
+                m = re.match(r"([^=]+)=(-?\s*[^\s=]+)(?=\s|$)", part)
+                if not m:
+                    if "=" in part:
+                        raise Exception(f"'Custom Tolerance' field: invalid value '{part}'\n"
+                                        "Example: 11=0,5; 12-14=0,3")
+                    raise Exception(f"'Custom Tolerance' field: missing '=' in '{part}'\n"
+                                    "Example: 11=0,5; 12-14=0,3")
+                entries.append((m.group(1), m.group(2).replace(" ", "")))
+                part = part[m.end():].strip()
+        result = {}
+        for pts, val in cls._by_priority(entries):
+            try:
+                tol = float(val.replace(",", "."))
+            except ValueError:
+                raise Exception(f"'Custom Tolerance' field: invalid tolerance '{val}'")
+            if not 0 <= tol < float("inf"):
+                raise Exception(f"'Custom Tolerance' field: tolerance cannot be negative: '{pts.strip()}={val}'")
+            for n in cls.parse_point_list(pts, "Custom Tolerance", ctx):
+                result[n] = tol
+        return result
+
+    @classmethod
+    def parse_radius_values(cls, text, ctx=None):
+        # "4-9=50,8±1,5; 12=38; 14=(25)" →
+        #   {4..9: (50.8, 1.5, False), 12: (38, None, False), 14: (25, None, True)}
+        # ± yerine +- veya +/- de yazılabilir. Tolerans yazılmazsa genel tolerans,
+        # ±0 yazılırsa toleranssız, parantez içinde yazılırsa referans.
+        # Otomatik R'yi (Faz 2 ve 3) koruyan yazımlar: "ALL=REF", "ALL=±1"
+        entries = []
+        for entry in re.split(r"[;\n]+", text or ""):
+            if not entry.strip():
+                continue
+            if "=" not in entry:
+                raise Exception(f"'Radius' field: missing '=' in '{entry.strip()}'\n"
+                                "Example: 4-9=50,8±1,5; 12=38")
+            pts, val = entry.split("=", 1)
+            entries.append((pts, re.sub(r"\s+", "", val)))
+        result = {}
+        for pts, val in cls._by_priority(entries):
+            nums = cls.parse_point_list(pts, "Radius", ctx)
+            only_tol = re.fullmatch(r"(?:±|\+/-|\+-)(\d+(?:[.,]\d+)?)", val)
+            if only_tol or cls._norm_code(val) == "REF":
+                radii = ctx["radii"] if ctx else {}
+                found = [n for n in nums if n in radii]
+                if not found and ctx and ctx["strict"]:
+                    raise Exception(f"'Radius' field: no automatic R for '{pts.strip()}={val}'.\n"
+                                    "REF and ±tolerance need an R from an arc (Phase 2 and 3, CORNER points).")
+                for n in found:
+                    result[n] = ((radii[n], float(only_tol.group(1).replace(",", ".")), False) if only_tol
+                                 else (radii[n], None, True))
+                continue
+            ref = val.startswith("(") and val.endswith(")")
+            if ref:
+                val = val[1:-1]
+            m = re.fullmatch(r"(-?\d+(?:[.,]\d+)?)(?:(?:±|\+/-|\+-)(\d+(?:[.,]\d+)?))?", val)
+            if not m:
+                raise Exception(f"'Radius' field: invalid value '{val}'\n"
+                                "Example: 4-9=50,8±1,5; 12=38; ALL=REF")
+            r = float(m.group(1).replace(",", "."))
+            tol = float(m.group(2).replace(",", ".")) if m.group(2) else None
+            for n in nums:
+                result[n] = (r, tol, ref)
+        return result
+
+    def radius_text(self, index, rules, auto_radius=None):
+        # Öncelik: elle girilen değer > otomatik R (Faz 2) > "-"
+        item = rules["radius"].get(index)
+        if item is None and auto_radius is not None:
+            item = (auto_radius, None, False)  # otomatik R, genel toleransla
+        if item is None:
+            return "-"                       # bu noktada radius yok
+        r, tol, ref = item
+        v = self.fmt(r)
+        if ref:
+            return f"({v})"
+        if tol is None:
+            tol = rules["default"]           # tolerans yazılmadıysa genel tolerans
+        if tol == 0:
+            return v
+        return f"{v} ± {self.fmt(tol)}"
+
+    def get_point_rules(self, rows, strict=True):
+        # rows: tablodaki satırlar (ALL, LAST, FIT ... kodları bunlara göre çözülür)
+        ctx = self.rule_context(rows, strict)
+        def text_of(block):
+            return block.Value if block is not None else ""
+        if self.double_value(self.tolerance, 1.5) < 0:
+            raise Exception("'Tolerance' field cannot be negative.")
+        ref, not_ref = self.split_points(text_of(self.refPoints), "Reference Points", ctx)
+        return {
+            "ref": ref - not_ref,
+            "not_ref": not_ref,       # "!END" → otomatik referans da yapma
+            "plain": self.parse_point_list(text_of(self.plainPoints), "Points Without Tolerance", ctx),
+            "tol": self.parse_tol_overrides(text_of(self.tolOverrides), ctx),
+            "radius": self.parse_radius_values(text_of(self.radiusValues), ctx),
+            "default": self.double_value(self.tolerance, 1.5),
+        }
+
+    def check_point_numbers(self, rules, count):
+        # Tabloda olmayan nokta numarası yazılmışsa durdur (önceki tüpten kalmış olabilir)
+        bad = []
+        for key, name in (("ref", "Reference Points"), ("plain", "Points Without Tolerance"),
+                          ("tol", "Custom Tolerance"), ("radius", "Radius")):
+            wrong = [n for n in rules[key] if not 1 <= n <= count]
+            if wrong:
+                bad.append(f"'{name}' field: " + self.points_text(wrong))
+        if bad:
+            raise Exception(f"The table has {count} points (P1-P{count}). These points do not exist:\n"
+                            + "\n".join(bad)
+                            + "\n\nValues from the previous tube may still be in these fields. Check all of them.")
+
+    def position_warnings(self, rows):
+        # Tabloyu durdurmayan uyarılar: P1 orijinde mi, çalışma part'ı inç mi
+        out = []
+        if rows and any(abs(v) > 0.01 for v in rows[0]["local"]):
+            out.append("WARNING: P1 is not at the origin of the selected CSYS (" +
+                       "; ".join(self.fmt(v) for v in rows[0]["local"]) +
+                       "). If this is not intended, check the CSYS.")
+        if self.part_is_inch(self.__dict__.get("workPart")):
+            out.append("WARNING: The work part is in inches, table values may be in inches.")
+        return out
+
+    @staticmethod
+    def part_is_inch(part):
+        # True: inç, False: mm, None: okunamadı
+        try:
+            units = NXOpen.BasePart.Units
+            if part.PartUnits == units.Inches:
+                return True
+            if part.PartUnits == units.Millimeters:
+                return False
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def point_kind(index, rules, row_default=None):
+        # Öncelik: dialog alanları (referans > toleranssız > özel tolerans)
+        #          > satırın varsayılanı (Faz 2: fitting kaynak ucu = referans) > genel tolerans
+        if index in rules["ref"]:
+            return "ref", None
+        if index in rules["plain"]:
+            return "plain", None
+        if index in rules["tol"]:
+            return "tol", rules["tol"][index]
+        if row_default == "ref" and index not in rules.get("not_ref", ()):
+            return "ref", None
+        return "tol", rules["default"]
+
+    def cell_text(self, index, value, rules, row_default=None):
+        v = self.fmt(value)
+        kind, tol = self.point_kind(index, rules, row_default)
+        if kind == "ref":
+            return f"({v})"
+        if kind == "plain":
+            return v
+        return f"{v} ± {self.fmt(tol)}"
+
+    def get_table_of_section(self, section):
+        # Tablo bölümünden (TableSection) tablonun kendisini bulur
+        tabnote = self.ufs.Tabnot.AskTabularNoteOfSection(section.Tag)
+        table = NXOpen.TaggedObjectManager.GetTaggedObject(tabnote)
+        return table, tabnote
+
+    def cell_tag(self, tabnote, row, col):
+        row_tag = self.ufs.Tabnot.AskNthRow(tabnote, row)
+        col_tag = self.ufs.Tabnot.AskNthColumn(tabnote, col)
+        return self.ufs.Tabnot.AskCellAtRowCol(row_tag, col_tag)
+
+    def merge_cells(self, tabnote, row1, col1, row2, col2):
+        # (row1,col1)'den (row2,col2)'ye kadar olan hücreleri birleştirir
+        try:
+            self.ufs.Tabnot.MergeCells(self.cell_tag(tabnote, row1, col1),
+                                       self.cell_tag(tabnote, row2, col2))
+            return True
+        except Exception:
+            return False
+
+    def apply_fit_methods(self, tabnote, rows, cols):
+        # NX journal'ındaki yöntem: her hücre için TableEditSettingsBuilder
+        fit_type = NXOpen.Annotations.TableCellStyleBuilder.FitMethodType
+        methods = [getattr(fit_type, name) for name in TABLE_FIT_METHODS]
+        done, failed = set(), 0
+        for r in range(rows):
+            for c in range(cols):
+                try:
+                    tag = self.cell_tag(tabnote, r, c)
+                    if tag in done:          # birleştirilmiş hücre: bir kez yeter
+                        continue
+                    done.add(tag)
+                    cell = NXOpen.TaggedObjectManager.GetTaggedObject(tag)
+                    builder = self.workPart.SettingsManager.CreateTableEditSettingsBuilder([cell])
+                    try:
+                        builder.TableCell.SetFitMethods(methods)
+                        builder.Commit()
+                    finally:
+                        builder.Destroy()
+                except Exception:
+                    failed += 1
+        return failed
+
+    def set_cell(self, table, tabnote, row, col, text):
+        # Satır/sütun numarasıyla hücreyi bulup yazar (0'dan başlar)
+        cell = NXOpen.TaggedObjectManager.GetTaggedObject(self.cell_tag(tabnote, row, col))
+        table.EditCellText(cell, text)
+
+    def get_table_origin(self):
+        # Tablo konumu seçildiyse onu, seçilmediyse eski sabit konumu kullan
+        if self.tablePoint is not None:
+            p = self.tablePoint.Point
+            if abs(p.X) + abs(p.Y) + abs(p.Z) > 1e-9:
+                return NXOpen.Point3d(p.X, p.Y, 0.0)
+        return NXOpen.Point3d(-300.0, -20.0, 0.0)
+
+    def ok_cb(self):
+        errorCode = 0
+        try:
+            # Apply işlemini çağır
+            errorCode = self.apply_cb()
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            errorCode = 1
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return errorCode
+
+    # Note'ların konacağı drafting view'u bulur
+    def sheet_view_names(self):
+        try:
+            return [v.Name for v in self.workPart.DrawingSheets.CurrentDrawingSheet.GetDraftingViews()]
+        except Exception:
+            return []
+
+    @staticmethod
+    def view_scale_text(view):
+        try:
+            sc = view.Style.General.Scale
+            return f" (scale {sc:g})"
+        except Exception:
+            return ""
+
+    def get_drafting_view(self, view_name=None):
+        sheet = self.workPart.DrawingSheets.CurrentDrawingSheet
+        if sheet is None:
+            raise Exception("No drawing sheet is open. Open the sheet in Drafting first.")
+        views = sheet.GetDraftingViews()
+        if not views:
+            raise Exception("No view found on the sheet.")
+        if view_name:
+            for v in views:
+                if v.Name.upper() == view_name.upper():
+                    return v
+            raise Exception(f"View '{view_name}' was not found.\n"
+                            "Views on the sheet: " + ", ".join(v.Name for v in views))
+        return views[0]  # isim verilmezse sheet'teki ilk view
+
+    # Mutlak model koordinatını (3D) drawing sheet koordinatına (2D) çevirir
+    def model_to_drawing(self, view, model_pt):
+        xy = self.ufs.View.MapModelToDrawing(view.Tag, [model_pt.X, model_pt.Y, model_pt.Z])
+        k = self.map_unit_factor(view)
+        return NXOpen.Point3d(xy[0] * k, xy[1] * k, 0.0)
+
+    def map_unit_factor(self, view):
+        # MapModelToDrawing bazı dosyalarda sonucu İNÇ olarak veriyor, notlar ise mm
+        # bekliyor. Model uzayında 100 mm'lik üç adımın sheet'teki boyunu ölçüp,
+        # view ölçeğiyle karşılaştırarak birimi buluruz (1 veya 25,4).
+        cache = self.__dict__.setdefault("_unit_factor", {})
+        if view.Tag in cache:
+            return cache[view.Tag]
+        m = lambda x, y, z: self.ufs.View.MapModelToDrawing(view.Tag, [x, y, z])
+        b = m(0.0, 0.0, 0.0)
+        total = 0.0
+        for d in ((100.0, 0.0, 0.0), (0.0, 100.0, 0.0), (0.0, 0.0, 100.0)):
+            q = m(*d)
+            total += (q[0] - b[0]) ** 2 + (q[1] - b[1]) ** 2
+        measured = (total / 2.0) ** 0.5 / 100.0   # sheet birimi / model mm
+        try:
+            scale = view.Style.General.Scale
+        except Exception:
+            scale = 1.0
+        factor = 1.0
+        if measured > 0 and scale > 0:
+            ratio = scale / measured
+            if abs(ratio - 25.4) < 1.0:
+                factor = 25.4          # sonuç inç gelmiş → mm'ye çevir
+            elif abs(ratio - 1 / 25.4) < 0.01:
+                factor = 1 / 25.4
+        cache[view.Tag] = factor
+        return factor
+
+    @staticmethod
+    def points_text(nums):
+        # {2,3,4,10} → "P2-P4, P10"
+        nums = sorted(nums)
+        if not nums:
+            return "none"
+        parts, start, prev = [], nums[0], nums[0]
+        for n in nums[1:] + [None]:
+            if n is not None and n == prev + 1:
+                prev = n
+                continue
+            parts.append(f"P{start}" if start == prev else f"P{start}-P{prev}")
+            if n is not None:
+                start = prev = n
+        return ", ".join(parts)
+
+    def write_summary(self, lw, count, notes_on, note_view, rules, table_size):
+        lw.WriteLine("")
+        lw.WriteLine("=" * 45)
+        lw.WriteLine("SUMMARY")
+        lw.WriteLine("=" * 45)
+        lw.WriteLine(f"Point count       : {count}")
+        if self.selected_tube_body() is not None:
+            order_text = "along the path (Phase 3)"
+        elif self.is_faz2():
+            order_text = "along the path (Phase 2)"
+        elif self.toggle_value(self.autoSortToggle, False):
+            order_text = "automatic (nearest point)"
+        else:
+            order_text = "selection order"
+        if self.is_faz2() and getattr(self, "fit_order", None):
+            order_text += ", fitting order edited"
+        lw.WriteLine("Order             : " + order_text)
+        if notes_on and note_view is not None:
+            lw.WriteLine(f"Point numbers     : P1-P{count} created ({note_view.Name})")
+        else:
+            lw.WriteLine("Point numbers     : off")
+        if table_size:
+            r, c = table_size
+            lw.WriteLine(f"Table             : created ({r} rows x {c} columns)")
+        else:
+            lw.WriteLine("Table             : off")
+        lw.WriteLine("General tolerance : ± " + self.fmt(rules["default"]))
+        lw.WriteLine("Reference         : " + self.points_text(rules["ref"]))
+        lw.WriteLine("No tolerance      : " + self.points_text(rules["plain"]))
+        lw.WriteLine("Custom tolerance  : " + self.points_text(rules["tol"].keys()))
+        parts = []
+        if rules.get("auto_radius"):
+            parts.append(self.points_text(rules["auto_radius"]) + " (automatic)")
+        if rules["radius"]:
+            parts.append(self.points_text(rules["radius"].keys()) + (" (manual)" if parts else ""))
+        lw.WriteLine("Radius            : " + (", ".join(parts) or "none"))
+        lw.WriteLine(f"Version           : tube_c {VERSION}")
+
+    @staticmethod
+    def layout_labels(points, texts, size, offset):
+        # Her etiket için noktanın çevresinde 8 yön dener; başka etiketlere ve
+        # noktalara çarpmayan ilk yeri seçer. Hepsi doluysa mesafeyi artırır.
+        # points: sheet üzerindeki (x, y), sonuç: etiket merkezleri (x, y)
+        dirs = [(1, 1), (-1, 1), (1, -1), (-1, -1), (1.4, 0), (-1.4, 0), (0, 1.4), (0, -1.4)]
+        pad = size * 0.3
+        dot_r = size * 0.4
+        placed = []                                   # (xmin, ymin, xmax, ymax)
+
+        def box(cx, cy, text):
+            w = len(text) * size * 0.75 / 2 + pad
+            h = size / 2 + pad
+            return (cx - w, cy - h, cx + w, cy + h)
+
+        def hits(b):
+            for o in placed:
+                if b[0] < o[2] and b[2] > o[0] and b[1] < o[3] and b[3] > o[1]:
+                    return True
+            for (px, py) in points:                   # yazı başka bir noktanın üstüne gelmesin
+                if b[0] - dot_r < px < b[2] + dot_r and b[1] - dot_r < py < b[3] + dot_r:
+                    return True
+            return False
+
+        result = []
+        for (px, py), text in zip(points, texts):
+            chosen = None
+            for mult in (1.0, 1.6, 2.3, 3.2):
+                for dx, dy in dirs:
+                    cx, cy = px + dx * offset * mult, py + dy * offset * mult
+                    b = box(cx, cy, text)
+                    if not hits(b):
+                        chosen = (cx, cy, b)
+                        break
+                if chosen:
+                    break
+            if chosen is None:                        # yer yoksa varsayılan yön
+                cx, cy = px + offset, py + offset
+                chosen = (cx, cy, box(cx, cy, text))
+            placed.append(chosen[2])
+            result.append((chosen[0], chosen[1]))
+        return result
+
+    @staticmethod
+    def note_arrowhead():
+        # NOTE_ARROWHEAD'deki adı dener; sürümde yoksa sıradakine geçer
+        types = NXOpen.Annotations.LeaderData.ArrowheadType
+        for name in (NOTE_ARROWHEAD, "FilledDot", "Dot", "FilledArrow"):
+            if hasattr(types, name):
+                return getattr(types, name)
+        return types.FilledArrow
+
+    # Seçili pointlere draft ortamında 1, 2, 3... notlarını atar
+    # model_pt: noktanın MUTLAK koordinatı (point.Coordinates), CSYS'ye dönüştürülmüş değil
+    def point_note(self, index, model_pt, view, offset_x=8.0, offset_y=8.0, note_xy=None):
+        try:
+            markId1 = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Point Note")
+
+            draw_pt = self.model_to_drawing(view, model_pt)  # noktanın sheet üzerindeki yeri
+            if note_xy is None:
+                note_xy = (draw_pt.X + offset_x, draw_pt.Y + offset_y)
+
+            draftingNoteBuilder1 = self.workPart.Annotations.CreateDraftingNoteBuilder(NXOpen.Annotations.SimpleDraftingAid.Null)
+            draftingNoteBuilder1.TextAlignment = NXOpen.Annotations.DraftingNoteBuilder.TextAlign.Top
+            draftingNoteBuilder1.VerticalText = False
+
+            text1 = [None] * 1
+            text1[0] = f"P{index}"
+            draftingNoteBuilder1.Text.TextBlock.SetText(text1)
+            draftingNoteBuilder1.Style.LetteringStyle.GeneralTextSize = NOTE_TEXT_SIZE
+            draftingNoteBuilder1.Origin.Anchor = NXOpen.Annotations.OriginBuilder.AlignmentPosition.MidCenter
+
+            leaderData1 = self.workPart.Annotations.CreateLeaderData()
+            leaderData1.StubSize = 6.0
+            leaderData1.Arrowhead = self.note_arrowhead()
+            leaderData1.VerticalAttachment = NXOpen.Annotations.LeaderVerticalAttachment.Center
+            # Yazı noktanın solundaysa leader yazının sağından, sağındaysa solundan çıkar
+            leaderData1.StubSide = (NXOpen.Annotations.LeaderSide.Right if note_xy[0] < draw_pt.X
+                                    else NXOpen.Annotations.LeaderSide.Left)
+            draftingNoteBuilder1.Leader.Leaders.Append(leaderData1)
+
+            # Ok ucu: noktanın drawing üzerindeki yeri
+            leaderData1.Leader.SetValue(NXOpen.InferSnapType.SnapType.NotSet, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt, NXOpen.TaggedObject.Null, NXOpen.View.Null, draw_pt)
+
+            # Not yazısı: noktanın biraz sağ-üstü
+            note_pt = NXOpen.Point3d(note_xy[0], note_xy[1], 0.0)
+            draftingNoteBuilder1.Origin.Origin.SetValue(NXOpen.TaggedObject.Null, NXOpen.View.Null, note_pt)
+            draftingNoteBuilder1.Origin.SetInferRelativeToGeometry(False)
+
+            nXObject1 = draftingNoteBuilder1.Commit()
+            draftingNoteBuilder1.Destroy()
+
+            self.theSession.SetUndoMarkName(markId1, "Point Note")
+            return
+
+        except Exception as ex:
+            # Hata üstteki fonksiyona iletilir; orada tek mesaj gösterilip geri alınır
+            raise Exception(f"Point number P{index} could not be created: {ex}")
+
+    # ==================================================================
+    # FAZ 2 — KAYNAK: Tube path eğrilerinden nokta listesi
+    #   Eğriler → segment (doğru/yay) → zincir → uç + köşe noktaları (+R)
+    #   Kurallar: "Tüp Modelleme Kuralları" dokümanı (M1–M8, N1)
+    # ==================================================================
+    PATH_TOL = 0.01          # mm: uç uca bağlantı toleransı (M4)
+    MIN_LEN = 0.1            # mm: en kısa eğri (M6)
+    TANGENT_TOL_DEG = 0.5    # derece: yay-doğru teğetlik toleransı (M3)
+
+    # ---- küçük vektör yardımcıları (tuple (x, y, z)) ----
+    @staticmethod
+    def _v(p):
+        if isinstance(p, (tuple, list)):
+            return (float(p[0]), float(p[1]), float(p[2]))
+        return (p.X, p.Y, p.Z)
+
+    @staticmethod
+    def _sub(a, b): return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+    @staticmethod
+    def _add(a, b): return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+    @staticmethod
+    def _mul(a, k): return (a[0] * k, a[1] * k, a[2] * k)
+
+    @staticmethod
+    def _dot(a, b): return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    @classmethod
+    def _len(cls, a): return cls._dot(a, a) ** 0.5
+
+    @classmethod
+    def _unit(cls, a):
+        n = cls._len(a)
+        return (a[0] / n, a[1] / n, a[2] / n) if n > 1e-12 else (0.0, 0.0, 0.0)
+
+    @classmethod
+    def _dist(cls, a, b): return cls._len(cls._sub(a, b))
+
+    # ---- NX eğrisinden segment ----
+    def curve_segment(self, c):
+        # Doğru veya yayı {"type","p0","p1","t0","t1","r","len","obj"} sözlüğüne çevirir
+        kind = type(c).__name__.lower()
+        if kind not in ("line", "arc"):
+            raise Exception(f"M2: The path may contain only lines and arcs. One selected curve is: {type(c).__name__}.")
+        p0 = t0 = p1 = t1 = None
+        try:
+            # UF eğri değerlendirme: parametre 0 = başlangıç, 1 = bitiş
+            r0 = self.ufs.Modl.AskCurveProps(c.Tag, 0.0)
+            r1 = self.ufs.Modl.AskCurveProps(c.Tag, 1.0)
+            p0, t0 = self._v(r0[0]), self._unit(self._v(r0[1]))
+            p1, t1 = self._v(r1[0]), self._unit(self._v(r1[1]))
+        except Exception:
+            p0 = None
+        if p0 is None:
+            if kind == "line":
+                p0, p1 = self._v(c.StartPoint), self._v(c.EndPoint)
+                t0 = t1 = self._unit(self._sub(p1, p0))
+            else:
+                import math
+                cen, R, m = self._v(c.CenterPoint), c.Radius, c.Matrix.Element
+                X, Y = (m.Xx, m.Xy, m.Xz), (m.Yx, m.Yy, m.Yz)
+                def at(a):
+                    return (self._add(cen, self._add(self._mul(X, R * math.cos(a)), self._mul(Y, R * math.sin(a)))),
+                            self._unit(self._add(self._mul(X, -math.sin(a)), self._mul(Y, math.cos(a)))))
+                (p0, t0), (p1, t1) = at(c.StartAngle), at(c.EndAngle)
+        seg = {"type": kind, "p0": p0, "p1": p1, "t0": t0, "t1": t1,
+               "r": float(c.Radius) if kind == "arc" else None, "obj": c}
+        try:
+            seg["len"] = float(c.GetLength())
+        except Exception:
+            seg["len"] = self._dist(p0, p1)
+        return seg
+
+    # ---- zincir ----
+    @classmethod
+    def _flip(cls, s):
+        f = dict(s)
+        f["p0"], f["p1"] = s["p1"], s["p0"]
+        f["t0"], f["t1"] = cls._mul(s["t1"], -1), cls._mul(s["t0"], -1)
+        return f
+
+    @classmethod
+    def chain_segments(cls, segs, tol=None):
+        # Segmentleri uç uca dizer, gerekirse ters çevirir. Kural ihlalinde Exception.
+        tol = cls.PATH_TOL if tol is None else tol
+        if not segs:
+            raise Exception("No path curve selected.")
+        for i, s in enumerate(segs, 1):
+            if s["len"] < cls.MIN_LEN:
+                raise Exception(f"M6: Curve {i} is too short ({s['len']:.3f} mm < {cls.MIN_LEN} mm).".replace(".", ",", 2))
+        ends = [(i, k, s[k]) for i, s in enumerate(segs) for k in ("p0", "p1")]
+        # her uç için diğer segmentlerde eşleşen uçlar
+        def matches(i, p):
+            return [(j, k) for j, k, q in ends if j != i and cls._dist(p, q) <= tol]
+        degree = {}
+        for i, k, p in ends:
+            m = matches(i, p)
+            if len(m) > 1:
+                raise Exception(f"M5: The path branches ({len(m) + 1} curves meet at {cls.fmt_pt(p)}).")
+            degree[(i, k)] = len(m)
+        free = [(i, k) for (i, k), d in degree.items() if d == 0]
+        if len(free) != 2:
+            # kopukluk: en yakın iki serbest ucu bul
+            msg = "The path is a closed loop." if not free else ""
+            if len(free) > 2:
+                pts = [(i, k, segs[i][k]) for i, k in free]
+                best = min(((cls._dist(a[2], b[2]), a, b) for x, a in enumerate(pts) for b in pts[x + 1:]
+                            if a[0] != b[0]), default=None)
+                if best:
+                    msg = (f"The path is broken: gap between {cls.fmt_pt(best[1][2])} and {cls.fmt_pt(best[2][2])} is "
+                           f"{best[0]:.3f}".replace(".", ",") + " mm.")
+            raise Exception("M4: " + msg)
+        # bir serbest uçtan başlayıp yürü
+        i, k = free[0]
+        chain, used = [], set()
+        cur = segs[i] if k == "p0" else cls._flip(segs[i])
+        chain.append(cur); used.add(i)
+        while len(used) < len(segs):
+            nxt = [(j, kk) for j, kk, q in ends if j not in used and cls._dist(cur["p1"], q) <= tol]
+            if not nxt:
+                raise Exception(f"M4: The path is broken: no curve continues after {cls.fmt_pt(cur['p1'])}.")
+            j, kk = nxt[0]
+            cur = segs[j] if kk == "p0" else cls._flip(segs[j])
+            chain.append(cur); used.add(j)
+        return chain
+
+    @staticmethod
+    def fmt_pt(p):
+        return "(" + ", ".join(f"{v:.2f}".replace(".", ",") for v in p) + ")"
+
+    # ---- köşe noktaları ----
+    @classmethod
+    def _line_closest(cls, p, d, q, e):
+        # p + s*d ve q + u*e doğrularının birbirine en yakın noktalarının ortası
+        w = cls._sub(p, q)
+        a, b, c = cls._dot(d, d), cls._dot(d, e), cls._dot(e, e)
+        dd, ee = cls._dot(d, w), cls._dot(e, w)
+        den = a * c - b * b
+        if abs(den) < 1e-12:
+            return None
+        s = (b * ee - c * dd) / den
+        u = (a * ee - b * dd) / den
+        return cls._mul(cls._add(cls._add(p, cls._mul(d, s)), cls._add(q, cls._mul(e, u))), 0.5)
+
+    @classmethod
+    def path_points(cls, chain):
+        # Zincirden tablo noktaları: başlangıç, her yayın köşesi (R ile), bitiş.
+        # Dönüş: (noktalar, uyarılar); nokta = {"p": (x,y,z), "r": R veya None, "kind": "uc"/"kose"}
+        import math
+        warns = []
+        tol_cos = math.cos(math.radians(cls.TANGENT_TOL_DEG))
+        pts = [{"p": chain[0]["p0"], "r": None, "kind": "uc", "obj": chain[0].get("obj")}]
+        for n, s in enumerate(chain):
+            prev = chain[n - 1] if n > 0 else None
+            nxt = chain[n + 1] if n + 1 < len(chain) else None
+            if s["type"] == "line":
+                if prev is not None and prev["type"] == "line":
+                    if cls._dot(prev["t1"], s["t0"]) > tol_cos:
+                        warns.append(f"M7: Two collinear lines meet at {cls.fmt_pt(s['p0'])} (merged).")
+                    else:
+                        raise Exception(f"M3: Two lines meet at {cls.fmt_pt(s['p0'])} without an arc (sharp corner).")
+                continue
+            # yay: komşu doğrulara teğet mi?
+            for nb, t_arc, t_nb, where in ((prev, s["t0"], prev["t1"] if prev else None, s["p0"]),
+                                           (nxt, s["t1"], nxt["t0"] if nxt else None, s["p1"])):
+                if nb is None:
+                    continue
+                if nb["type"] == "arc":
+                    warns.append(f"M3: Two arcs meet at {cls.fmt_pt(where)} (no straight section between them).")
+                elif cls._dot(t_arc, t_nb) < tol_cos:
+                    raise Exception(f"M3: The arc is not tangent to the adjacent line at {cls.fmt_pt(where)}.")
+            if cls._dot(cls._sub(s["p1"], s["p0"]), s["t0"]) < -1e-6 * s["r"]:
+                raise Exception(f"M3: The arc at {cls.fmt_pt(s['p0'])} is larger than 180 deg: its corner point cannot be calculated.")
+            corner = cls._line_closest(s["p0"], s["t0"], s["p1"], cls._mul(s["t1"], -1))
+            if corner is None:
+                raise Exception(f"M3: The arc at {cls.fmt_pt(s['p0'])} is 180 deg: its corner point cannot be calculated.")
+            pts.append({"p": corner, "r": s["r"], "kind": "kose", "obj": s.get("obj"), "seg": s})   # köşe → yay
+        pts.append({"p": chain[-1]["p1"], "r": None, "kind": "uc", "obj": chain[-1].get("obj")})
+        return pts, warns
+
+    # ---- FIT_ noktalarını path'e yerleştirme (v1.15) ----
+    FIT_WARN_DIST = 0.01   # mm: bundan uzak FIT noktası için uyarı (F2)
+    FIT_MAX_DIST = 1.0     # mm: bundan uzaksa eksende değil: port mu diye bakılır, değilse hata
+
+    @classmethod
+    def locate_port(cls, chain, p):
+        # Eksende olmayan nokta fittingin başka bir portu mu? Tüpün o noktaya en yakın
+        # yeri path ucuysa evet; tüpün ortası daha yakınsa hayır (yanlış nokta).
+        # Dönüş: ("start"/"end", uca uzaklık) veya None
+        side, base = min((("start", chain[0]["p0"]), ("end", chain[-1]["p1"])),
+                         key=lambda e: cls._dist(p, e[1]))
+        nearest = cls.locate_on_chain(chain, p, extend=False)[1]
+        if nearest < cls._dist(p, base) - cls.FIT_MAX_DIST:
+            return None
+        return side, cls._dist(p, base)
+
+    @classmethod
+    def _arc_samples(cls, s, n=48):
+        # Yayı n parçalı kirişlerle yaklaşık noktalara böler (sadece sıralama/uzaklık için)
+        import math
+        p0, p1, t0, R = s["p0"], s["p1"], s["t0"], s["r"]
+        chord = cls._sub(p1, p0)
+        perp = cls._sub(chord, cls._mul(t0, cls._dot(chord, t0)))
+        nrm = cls._unit(perp)
+        cen = cls._add(p0, cls._mul(nrm, R))
+        u = cls._unit(cls._sub(p0, cen))
+        v = t0
+        ang = s["len"] / R if R else 0.0
+        return [cls._add(cen, cls._add(cls._mul(u, R * math.cos(ang * k / n)), cls._mul(v, R * math.sin(ang * k / n))))
+                for k in range(n + 1)]
+
+    @classmethod
+    def locate_on_chain(cls, chain, p, extend=True):
+        # p noktasının merkez hattı boyunca konumu (s, mm) ve hatta uzaklığı.
+        # İlk doğrunun başından öncesi (s < 0) ve son doğrunun sonundan sonrası da sayılır (F2).
+        best = None
+        s0 = 0.0
+        for seg in chain:
+            pts = [seg["p0"], seg["p1"]] if seg["type"] == "line" else cls._arc_samples(seg)
+            acc = s0
+            for a, b in zip(pts, pts[1:]):
+                ab = cls._sub(b, a)
+                L = cls._len(ab)
+                t = 0.0 if L < 1e-12 else max(0.0, min(1.0, cls._dot(cls._sub(p, a), ab) / (L * L)))
+                q = cls._add(a, cls._mul(ab, t))
+                d = cls._dist(p, q)
+                if best is None or d < best[1]:
+                    best = (acc + t * L, d)
+                acc += L
+            s0 += seg["len"]
+        total = s0
+        if not extend:                      # sadece path'in kendisi
+            return best[0], best[1], total
+        # uzantılar
+        for base, tdir, sign, s_base in ((chain[0]["p0"], chain[0]["t0"], -1, 0.0),
+                                         (chain[-1]["p1"], chain[-1]["t1"], 1, total)):
+            w = cls._sub(p, base)
+            u = cls._dot(w, tdir) * sign
+            if u > 0:
+                q = cls._add(base, cls._mul(tdir, u * sign))
+                d = cls._dist(p, q)
+                if d < best[1]:
+                    best = (s_base + sign * u, d)
+        return best[0], best[1], total
+
+    @classmethod
+    def merge_fit_points(cls, chain, path_pts, fit_pts, fit_objs=None, attach=None):
+        # attach: her nokta için kullanıcının seçtiği yer: "start"/"end" (zincir yönünde),
+        #         "tube" (tüpün yanı) veya None (otomatik)
+        # path_pts: path_points() çıktısı; fit_pts: [(x,y,z), ...]
+        # Dönüş: (noktalar s sırasıyla, uyarılar). Nokta: {"p","r","kind","s","default"}
+        warns = []
+        total = sum(seg["len"] for seg in chain)
+        # path noktalarının s değerleri: başlangıç 0, köşe = yayın ortası, bitiş = toplam
+        s_acc, corner_s = 0.0, []
+        for seg in chain:
+            if seg["type"] == "arc":
+                corner_s.append(s_acc + seg["len"] / 2)
+            s_acc += seg["len"]
+        items = []
+        ci = 0
+        for q in path_pts:
+            if q["kind"] == "kose":
+                s = corner_s[ci]; ci += 1
+            else:
+                s = 0.0 if not items else total
+            items.append(dict(q, s=s, default=None))
+        for n, fp in enumerate(fit_pts, 1):
+            s, d, _ = cls.locate_on_chain(chain, fp)
+            obj = fit_objs[n - 1] if fit_objs and n - 1 < len(fit_objs) else None
+            manual = attach[n - 1] if attach else None
+            base = {"p": tuple(fp), "r": None, "kind": "fit", "default": None, "obj": obj, "manual": manual}
+            at_end = any(it["kind"] == "uc" and cls._dist(it["p"], fp) <= cls.PATH_TOL for it in items)
+            if not at_end and (manual or d > cls.FIT_MAX_DIST):
+                off = d if d > cls.FIT_MAX_DIST else None
+                side = manual or (cls.locate_port(chain, fp) or (None,))[0]
+                if side in ("start", "end"):
+                    dist = cls._dist(fp, chain[0]["p0"] if side == "start" else chain[-1]["p1"])
+                    items.append(dict(base, s=-dist if side == "start" else total + dist, port=off))
+                else:
+                    # tüpün yanı: path boyunca en yakın yere konur; kullanıcı seçmediyse belirsiz
+                    where, away, _ = cls.locate_on_chain(chain, fp, extend=False)
+                    items.append(dict(base, s=min(max(where, 1e-6), total - 1e-6), away=away,
+                                      side="tube" if manual else "?"))
+                continue
+            if d > cls.FIT_WARN_DIST:
+                warns.append(f"F2: {cls.fmt_pt(fp)} is off the centerline by " + f"{d:.3f}".replace(".", ",") + " mm (tolerance 0,01 mm).")
+            # path ucuyla çakışıyorsa ayrı nokta ekleme
+            dup = [it for it in items if it["kind"] == "uc" and cls._dist(it["p"], fp) <= cls.PATH_TOL]
+            if dup:
+                warns.append(f"{cls.fmt_pt(fp)} is at the path end; listed once.")
+                continue
+            items.append({"p": tuple(fp), "r": None, "kind": "fit", "s": s, "default": None, "obj": obj})
+        items.sort(key=lambda it: it["s"])
+        # Fitting'in boruya kaynaklandığı path uçları: dışında FIT noktası varsa referans
+        if any(it["kind"] == "fit" and it["s"] < 0 for it in items):
+            for it in items:
+                if it["kind"] == "uc" and it["s"] == 0.0:
+                    it["default"] = "ref"
+        if any(it["kind"] == "fit" and it["s"] > total for it in items):
+            for it in items:
+                if it["kind"] == "uc" and it["s"] == total:
+                    it["default"] = "ref"
+        return items, warns
+
+    # ---- NX bağlantısı ----
+    def selected_path_curves(self):
+        # pathCurves bir Select Object ya da Section Builder bloğu olabilir.
+        # Section Builder'da Curve Rule (Tangent Curves vb.) kullanılabilir;
+        # seçim Section nesnesi olarak gelirse içindeki eğriler çıkarılır.
+        blk = getattr(self, "pathCurves", None)
+        if blk is None:
+            return []
+        objs, errors = [], []
+        # Seçimi okumanın olası yolları (blok türüne göre değişir), sırayla denenir
+        readers = (
+            ("GetSelectedObjects", lambda: blk.GetSelectedObjects()),
+            ("Properties.SelectedObjects", lambda: blk.GetProperties().GetTaggedObjectVector("SelectedObjects")),
+            ("Properties.Section", lambda: [blk.GetProperties().GetTaggedObject("Section")]),
+        )
+        for name, read in readers:
+            try:
+                got = [o for o in (read() or []) if o is not None]
+            except Exception as ex:
+                errors.append(f"{name}: {ex}")
+                continue
+            if got:
+                objs = got
+                break
+            errors.append(f"{name}: empty")
+        curves = []
+        for o in objs:
+            if type(o).__name__ == "Section":
+                try:
+                    curves.extend(o.GetOutputCurves())
+                    continue
+                except Exception as ex:
+                    self.log(f"[path] Section curves could not be read: {ex}")
+            curves.append(o)
+        # aynı eğri iki kez gelirse bir kez say
+        seen, unique = set(), []
+        for c in curves:
+            tag = getattr(c, "Tag", id(c))
+            if tag not in seen:
+                seen.add(tag)
+                unique.append(c)
+        return unique
+
+    def build_rows_from_curves(self, curves, origin=None, orientation=None, fit_points=None):
+        # KAYNAK (Faz 2): path eğrileri + elle seçilen fitting noktaları.
+        # Dönüş: (rows, rapor satırları)
+        segs = self.segments_for(curves)
+        chain = self.chain_segments(segs)
+        pts, warns = self.path_points(chain)
+        fit_objs = list(fit_points or [])
+        items, fit_warns = self.merge_fit_points(chain, pts, [self._v(f.Coordinates) for f in fit_objs], fit_objs,
+                                                 [getattr(self, "fit_attach", {}).get(getattr(f, "Tag", None))
+                                                  for f in fit_objs])
+        warns += fit_warns
+        # N1: P1, CSYS orijinine yakın uç olsun
+        if origin is not None:
+            o = self._v(origin)
+            def lead(seq):      # path ucundan önceki fitting/port noktaları + path ucu
+                return seq[:next(i for i, q in enumerate(seq) if q["kind"] == "uc") + 1]
+            near = lambda seq: min(self._dist(q["p"], o) for q in lead(seq))
+            self._table_reversed = near(items[::-1]) < near(items)
+            if self._table_reversed:
+                items.reverse()
+            # Birden fazla port varsa CSYS orijinindeki nokta P1 olsun
+            first = next((i for i, q in enumerate(lead(items))
+                          if q["kind"] == "fit" and self._dist(q["p"], o) <= self.PATH_TOL), 0)
+            items.insert(0, items.pop(first))
+        items = self.apply_fit_order(items)
+        rows = []
+        for q in items:
+            abs_pt = NXOpen.Point3d(*q["p"])
+            loc = self.transform_point(abs_pt, origin, orientation) if origin is not None else abs_pt
+            rows.append({"abs": abs_pt,
+                         "local": (self.norm(loc.X), self.norm(loc.Y), self.norm(loc.Z)),
+                         "radius": q["r"], "obj": q.get("obj"), "kind": q["kind"], "default": q["default"],
+                         "port": q.get("port"), "seg": q.get("seg"),
+                         "side": q.get("side"), "away": q.get("away"), "manual": q.get("manual")})
+        n_line = sum(1 for s in chain if s["type"] == "line")
+        n_arc = len(chain) - n_line
+        n_fit = sum(1 for q in items if q["kind"] == "fit")
+        report = [f"Phase 2 (path): {len(chain)} curves ({n_line} lines, {n_arc} arcs) -> "
+                  f"{len(rows)} points ({n_arc} corners + 2 path ends + {n_fit} fitting points)"]
+        refs = [f"P{i}" for i, r in enumerate(rows, 1) if r["default"] == "ref"]
+        if refs:
+            report.append("Automatic reference (path ends welded to a fitting): " + ", ".join(refs))
+        ports = [f"P{i} ({r['port']:.2f} mm)".replace(".", ",") for i, r in enumerate(rows, 1) if r["port"]]
+        if ports:
+            report.append("Fitting port, not on the tube axis (distance): " + ", ".join(ports)
+                          + ". Check that these are the points you want.")
+        on_tube = [f"P{i} ({r['away']:.2f} mm)".replace(".", ",") for i, r in enumerate(rows, 1) if r["side"] == "tube"]
+        if on_tube:
+            report.append("Point on the tube side (distance from the axis): " + ", ".join(on_tube))
+        manual = [f"P{i}" for i, r in enumerate(rows, 1) if r["manual"]]
+        if manual:
+            report.append("Attachment selected by the user: " + ", ".join(manual))
+        report += ["Warning " + w for w in warns]
+        self._source_notes = []
+        cand = getattr(self, "_faz3_sel", None)
+        if cand:
+            self._source_notes = [n for n in (cand.get("note"), self.check_tube_ends(chain, rows, cand)) if n]
+            report += self._source_notes
+        self._tube_info = self.tube_info(rows, chain, cand)
+        return rows, report
+
+    def source_curves(self):
+        # Faz 3 (gövde seçiliyse) > Faz 2 (path eğrileri) — dönüş: (eğriler, faz adı)
+        self._faz3_component, self._faz3_sel = None, None
+        self._faz3_scale, self._faz3_unit_note = 1.0, None
+        body = self.selected_tube_body()
+        if body is not None:
+            # Aynı gövde için part bir kez okunur; sonuç saklanır. (Her liste
+            # yenilemesinde tekrar okumak NX mesajlarını tekrarlatıyordu.)
+            tag = getattr(body, "Tag", None)
+            cache = getattr(self, "_faz3_cache", None)
+            if tag is None or cache is None or cache[0] != tag:
+                cache = (tag, self.tubes_of_body(body))
+                self._faz3_cache = cache if tag is not None else None
+            cand = self.choose_tube(cache[1])
+            self._faz3_sel = cand
+            self._faz3_component, self._faz3_scale = cand["component"], cand["scale"]
+            self._faz3_unit_note = cand["unit_note"]
+            return cand["curves"], "Phase 3"
+        curves = self.selected_path_curves()
+        return curves, ("Phase 2" if curves else None)
+
+    def choose_tube(self, tubes):
+        # Gövdede birden fazla Tube varsa: ucu CSYS'ye / seçilen noktalara en yakın olan
+        if len(tubes) == 1:
+            return tubes[0]
+        origin, _ = self.get_csys()
+        refs = ([self._v(origin)] if origin is not None else []) + \
+               [self._v(p.Coordinates) for p in self.get_ordered_points()]
+        def score(t):
+            return min((self._dist(e, r) for e in t["ends"] for r in refs), default=float("inf"))
+        best = min(tubes, key=score)
+        where = " " + self.fmt_pt(best["ends"][0]) + " - " + self.fmt_pt(best["ends"][1]) if best["ends"] else ""
+        why = "the one closest to the CSYS and the selected points" if refs else "the first one"
+        return dict(best, note=f"WARNING: The body contains {len(tubes)} Tube features. Used {why}: "
+                               f"{best['name']}{where}. Check that this is the correct tube.")
+
+    def is_faz2(self):
+        # Eğrilerden çalışan fazlar (2 ve 3) için True
+        return self.selected_tube_body() is not None or bool(self.selected_path_curves())
+
+    def current_rows(self):
+        # Önizleme için: Faz 3 / Faz 2 (eğriler) veya Faz 1 (noktalar)
+        origin, orientation = self.get_csys()
+        if self.is_faz2():
+            curves, _ = self.source_curves()
+            rows, _ = self.build_rows_from_curves(curves, origin, orientation, self.get_ordered_points())
+            return rows
+        return self.build_rows_from_points(self.get_ordered_points(), origin, orientation)
+
+    # ==================================================================
+    # FAZ 3 — KAYNAK: Tube gövdesine tıklayarak path'i bulma
+    #   Gövde (assembly'de occurrence) → prototip gövde → Tube feature →
+    #   path eğrileri (gizli olsalar da) → assembly koordinatlarına çevrim →
+    #   Faz 2'nin zincir/köşe/fitting kodu aynen kullanılır.
+    # ==================================================================
+    def selected_tube_body(self):
+        blk = getattr(self, "tubeBody", None)
+        if blk is None:
+            return None
+        try:
+            objs = [o for o in blk.GetSelectedObjects() if o is not None]
+        except Exception:
+            return None
+        return objs[0] if objs else None
+
+    def set_body_filter(self):
+        # "Tüp Gövdesi" alanı sadece solid gövde seçsin
+        blk = getattr(self, "tubeBody", None)
+        if blk is None:
+            return
+        try:
+            C = NXOpen.UF.UFConstants
+            solid = getattr(C, "UF_solid_type", 70)
+            body_sub = getattr(C, "UF_UI_SEL_FEATURE_BODY", 1)
+            try:
+                mask = NXOpen.Selection.MaskTriple(solid, 0, body_sub)
+            except Exception:
+                mask = NXOpen.Selection.MaskTriple()
+                mask.Type, mask.Subtype, mask.SolidBodySubtype = solid, 0, body_sub
+            blk.SetSelectionFilter(NXOpen.Selection.SelectionAction.ClearAndEnableSpecific, [mask])
+        except Exception as ex:
+            self.log(f"[filter] Body filter could not be set: {ex}")
+
+    @staticmethod
+    def _is_tube_feature(f):
+        name = type(f).__name__
+        try:
+            ftype = str(f.FeatureType).upper()
+        except Exception:
+            ftype = ""
+        return name == "Tube" or ftype in ("TUBE", "TUBE_FEATURE") or ftype.startswith("TUBE")
+
+    def ensure_fully_loaded(self, part):
+        # Assembly/Teamcenter'da component part'ı kısmen yüklü olabilir: feature'lar
+        # okunamaz. Gerekirse part tam yüklenir.
+        try:
+            full = bool(part.IsFullyLoaded)
+        except Exception:
+            full = None
+        self._faz3_log.append(f"part: {getattr(part, 'Leaf', '?')}, fully loaded: {full}")
+        if full is False:
+            try:
+                part.LoadThisPartFully()
+                self._faz3_log.append("part fully loaded")
+            except Exception as ex:
+                self._faz3_log.append(f"part could not be fully loaded: {ex}")
+
+    def find_tube_features(self, proto_body):
+        try:
+            self.ensure_fully_loaded(proto_body.OwningPart)
+        except Exception as ex:
+            self._faz3_log.append(f"load check failed: {ex}")
+        try:
+            feats = list(proto_body.GetFeatures())
+        except Exception as ex:
+            raise Exception(f"The features of the body could not be read: {ex}\n[phase3] " + " | ".join(self._faz3_log))
+        self._faz3_log.append(f"feature count: {len(feats)}: " + ", ".join(
+            f"{type(f).__name__}/{getattr(f, 'FeatureType', '?')}" for f in feats[:12]))
+        tubes = [f for f in feats if self._is_tube_feature(f)]
+        if not tubes:
+            # Adından tanınmadıysa: TubeBuilder ile açılabilen feature Tube'dur
+            found = None
+            for f in feats:
+                # Biri tanındıysa aynı türdeki diğerleri de Tube'dur
+                if found is not None:
+                    if (type(f).__name__, getattr(f, "FeatureType", "?")) == found:
+                        tubes.append(f)
+                    continue
+                b = None
+                try:
+                    b = proto_body.OwningPart.Features.CreateTubeBuilder(f)
+                    tubes.append(f)
+                    self._faz3_log.append(f"Tube identified with builder: {type(f).__name__}/{getattr(f, 'FeatureType', '?')}")
+                    found = (type(f).__name__, getattr(f, "FeatureType", "?"))
+                except Exception:
+                    pass
+                finally:
+                    if b is not None:
+                        try:
+                            b.Destroy()
+                        except Exception:
+                            pass
+        if not tubes:
+            raise Exception("M1: No Tube feature found in the selected body. It may not have been created "
+                            "with the Tube command; use Phase 2 and select the path curves.\n[phase3] "
+                            + " | ".join(self._faz3_log))
+        return tubes
+
+    def tube_path_curves(self, part, tube):
+        # Tube feature'ının path eğrilerini (prototip part'ta) bulur; 3 yol sırayla denenir
+        tries = []
+        # 1) TubeBuilder.PathSection.GetOutputCurves
+        builder = None
+        try:
+            builder = part.Features.CreateTubeBuilder(tube)
+            for key, name in (("od", "OuterDiameter"), ("id", "InnerDiameter")):
+                try:
+                    self._tube_dia[key] = float(getattr(builder, name).Value)
+                except Exception:
+                    pass
+            curves = [c for c in builder.PathSection.GetOutputCurves() if c is not None]
+            if curves:
+                self._faz3_log.append(f"path: TubeBuilder.PathSection ({len(curves)} curves)")
+                return curves
+            tries.append("PathSection: empty")
+        except Exception as ex:
+            tries.append(f"PathSection: {ex}")
+        finally:
+            if builder is not None:
+                try:
+                    builder.Destroy()
+                except Exception:
+                    pass
+        # 2) Feature'ın Section'ları
+        try:
+            curves = []
+            for sec in tube.GetSections():
+                curves += [c for c in sec.GetOutputCurves() if c is not None]
+            if curves:
+                self._faz3_log.append(f"path: feature.GetSections ({len(curves)} curves)")
+                return curves
+            tries.append("GetSections: empty")
+        except Exception as ex:
+            tries.append(f"GetSections: {ex}")
+        # 3) Üst feature'lar: sketch veya eğri feature'ları
+        try:
+            curves = []
+            for parent in tube.GetParents():
+                sk = getattr(parent, "Sketch", None)
+                if sk is not None:
+                    curves += [g for g in sk.GetAllGeometry() if type(g).__name__ in ("Line", "Arc")]
+                else:
+                    try:
+                        curves += [e for e in parent.GetEntities() if type(e).__name__ in ("Line", "Arc")]
+                    except Exception:
+                        pass
+            if curves:
+                self._faz3_log.append(f"path: parent features ({len(curves)} curves)")
+                return curves
+            tries.append("GetParents: no curves")
+        except Exception as ex:
+            tries.append(f"GetParents: {ex}")
+        raise Exception("The path curves of the Tube feature could not be read. Tried: " + " | ".join(tries))
+
+    def tubes_of_body(self, body):
+        # Gövdedeki her Tube için: eğriler, dönüşüm bilgisi, uçlar ve çaplar.
+        # Biri okunamazsa diğerleriyle devam edilir; hiçbiri okunamazsa hata.
+        self._faz3_log = []
+        is_occ = bool(getattr(body, "IsOccurrence", False))
+        proto = body.Prototype if is_occ else body
+        comp = body.OwningComponent if is_occ else None
+        self._faz3_log.append(f"body: {'assembly occurrence' if is_occ else 'work part'}"
+                              + (f" (component: {getattr(comp, 'DisplayName', getattr(comp, 'Name', '?'))})" if comp else ""))
+        features = self.find_tube_features(proto)
+        try:
+            verts = [self._v(p) for e in body.GetEdges() for p in e.GetVertices()]
+        except Exception:
+            verts = []
+        result, error = [], None
+        for k, tube in enumerate(features, 1):
+            self._faz3_component, self._faz3_scale, self._faz3_unit_note = None, 1.0, None
+            self._tube_dia = {}
+            try:
+                curves = self.curves_of_tube(proto, comp, tube)
+            except Exception as ex:
+                error = error or ex
+                continue
+            self.check_tube_units(body, curves)
+            try:
+                chain = self.chain_segments(self.segments_for(curves))
+                ends = (chain[0]["p0"], chain[-1]["p1"])
+            except Exception:
+                ends = ()               # zincir hatası daha sonra kullanıcıya söylenir
+            try:
+                name = str(tube.GetFeatureName())
+            except Exception:
+                name = f"Tube {k}"
+            result.append({"curves": curves, "component": self._faz3_component, "scale": self._faz3_scale,
+                           "unit_note": self._faz3_unit_note, "ends": ends, "name": name, "verts": verts,
+                           "od": self._tube_dia.get("od"), "id": self._tube_dia.get("id")})
+        if not result:
+            raise error
+        return result
+
+    def curves_of_tube(self, proto, comp, tube):
+        # Dönüş: assembly koordinatlarında kullanılabilecek eğri listesi
+        curves = self.tube_path_curves(proto.OwningPart, tube)
+        if comp is None:
+            return curves
+        # Prototip eğrileri assembly'deki karşılıklarına çevir
+        occ, missing = [], 0
+        for c in curves:
+            o = None
+            try:
+                o = comp.FindOccurrence(c)
+            except Exception:
+                o = None
+            if o is None:
+                missing += 1
+            occ.append(o)
+        if missing == 0:
+            self._faz3_log.append("coordinates: occurrence curves (assembly)")
+            return occ
+        # Occurrence bulunamadıysa: component konumuyla dönüşüm yapılacak
+        self._faz3_log.append(f"coordinates: {missing} curves have no occurrence -> transformed with the component position")
+        self._faz3_component = comp
+        return curves
+
+    def component_transform(self, comp):
+        # Component'in assembly'deki konumu: p_asm = origin + R^T * p_part
+        origin, m = comp.GetPosition()
+        e = m
+        rows = ((e.Xx, e.Xy, e.Xz), (e.Yx, e.Yy, e.Yz), (e.Zx, e.Zy, e.Zz))
+        o = self._v(origin)
+        def pt(p):
+            return tuple(o[i] + p[0] * rows[0][i] + p[1] * rows[1][i] + p[2] * rows[2][i] for i in range(3))
+        def vec(v):
+            return tuple(v[0] * rows[0][i] + v[1] * rows[1][i] + v[2] * rows[2][i] for i in range(3))
+        return pt, vec
+
+    # ---- v1.26 tüp ucu kontrolü ve tüp bilgileri ----
+    INCH_ROWS = ("Outer diameter", "Inner diameter", "Wall thickness")   # yanında inç yazılanlar
+    END_TOL = 0.05         # mm: gövde ucu ile path ucu arasında izin verilen fark
+
+    @classmethod
+    def verts_near_end(cls, verts, base, outward, diameter):
+        # Path ucunun ekseni çevresindeki gövde köşeleri: [(eksen boyunca u, eksene uzaklık)]
+        out = []
+        for v in verts:
+            w = cls._sub(v, base)
+            u = cls._dot(w, outward)
+            side = cls._len(cls._sub(w, cls._mul(outward, u)))
+            if side <= 0.75 * diameter and abs(u) <= 3 * diameter:
+                out.append((u, side))
+        return out
+
+    def tube_diameters(self, chain, cand):
+        # Çaplar builder'dan gelir (part biriminde). Birim, gövdenin uç kenarıyla doğrulanır.
+        # Dönüş: (dış çap, iç çap, doğrulandı mı) veya (None, None, False)
+        od, inner = cand.get("od"), cand.get("id") or 0.0
+        if not od:
+            return None, None, False
+        for k in (1.0, 25.4, 1 / 25.4):
+            for base, out in ((chain[0]["p0"], self._mul(chain[0]["t0"], -1)), (chain[-1]["p1"], chain[-1]["t1"])):
+                if any(abs(side - od * k / 2) <= 0.005 * od * k
+                       for _, side in self.verts_near_end(cand["verts"], base, out, od * k)):
+                    return od * k, inner * k, True
+        return od, inner, False
+
+    def check_tube_ends(self, chain, rows, cand):
+        # Gövdenin gerçek ucu path ucuyla aynı yerde mi? Farklıysa uyarı metni, değilse None
+        cand["end_check"] = "not checked"
+        od, _, ok = self.tube_diameters(chain, cand)
+        if not ok:
+            return None
+        diff = []
+        for base, out in ((chain[0]["p0"], self._mul(chain[0]["t0"], -1)), (chain[-1]["p1"], chain[-1]["t1"])):
+            us = [u for u, _ in self.verts_near_end(cand["verts"], base, out, od)]
+            number = next((i for i, r in enumerate(rows, 1)
+                           if r["kind"] == "uc" and self._dist(self._v(r["abs"]), base) < 1e-6), "?")
+            if not us:
+                diff.append(f"P{number}: no tube end found here")
+            elif abs(max(us)) > self.END_TOL:
+                diff.append(f"P{number}: body is " + f"{abs(max(us)):.2f}".replace(".", ",")
+                            + (" mm longer" if max(us) > 0 else " mm shorter") + " than the path")
+        cand["end_check"] = "different from the path" if diff else "same as the path"
+        if diff:
+            return ("WARNING: Tube end and path end are different (" + "; ".join(diff) + "). "
+                    "The table uses the path end. The tube may have been trimmed, extended or united.")
+        return None
+
+    def tube_info(self, rows, chain, cand=None):
+        # Tüpün büküm ve boy bilgileri, tablo sırasıyla (ileride notlarda da kullanılacak)
+        if self._dist(self._v(next(r for r in rows if r["kind"] == "uc")["abs"]), chain[0]["p0"]) > 1e-6:
+            chain = [self._flip(g) for g in reversed(chain)]      # tablo ters yönde
+        corner = [i for i, r in enumerate(rows, 1) if r["kind"] == "kose"]
+        bends, straights, run = [], [], 0.0
+        for g in chain:
+            if g["type"] == "arc":
+                angle = math.acos(max(-1.0, min(1.0, self._dot(g["t0"], g["t1"]))))
+                straights.append(run)
+                run = 0.0
+                bends.append({"point": corner[len(bends)], "angle": math.degrees(angle), "r": g["r"],
+                              "length": g["r"] * angle})
+            else:
+                run += self._dist(g["p0"], g["p1"])
+        straights.append(run)
+        info = {"bends": bends, "straights": straights, "od": None, "id": None, "wall": None,
+                "verified": False, "end_check": None,
+                "developed": sum(straights) + sum(b["length"] for b in bends)}
+        if cand:
+            info["od"], info["id"], info["verified"] = self.tube_diameters(chain, cand)
+            if info["od"] and info["id"]:
+                info["wall"] = (info["od"] - info["id"]) / 2
+            info["end_check"] = cand.get("end_check")
+        return info
+
+    def info_of_rows(self, rows):
+        # Faz 1'de (elle seçilen noktalar) tüp bilgisi yoktur
+        return getattr(self, "_tube_info", None) if rows and rows[0].get("kind") else None
+
+    def inch_text(self, mm):
+        # 25.4 → "(1,000 in)". Çalışılan part inç ise değer zaten inçtir, ek yazılmaz.
+        if self.part_is_inch(self.__dict__.get("workPart")):
+            return ""
+        return "(" + f"{mm / 25.4:.3f}".replace(".", ",") + " in)"
+
+    def tube_info_rows(self, info):
+        # Listing ve Excel için ortak satırlar: [(ad, değer veya metin), ...]
+        out = []
+        if info["od"]:
+            note = "" if info["verified"] else " (check units)"
+            out.append(("Outer diameter" + note, info["od"]))
+            if info["wall"]:
+                out.append(("Inner diameter" + note, info["id"]))
+                out.append(("Wall thickness" + note, info["wall"]))
+        out.append(("Developed length", info["developed"]))
+        if info["end_check"]:
+            out.append(("Tube ends", info["end_check"]))
+        out.append(("Bend count", str(len(info["bends"]))))
+        return out
+
+    def write_tube_info(self, lw, info):
+        lw.WriteLine("")
+        lw.WriteLine("=" * 45)
+        lw.WriteLine("TUBE INFO")
+        lw.WriteLine("=" * 45)
+        for name, val in self.tube_info_rows(info):
+            text = val if isinstance(val, str) else self.fmt(val)
+            if name.startswith(self.INCH_ROWS):
+                text += " " + self.inch_text(val)
+            lw.WriteLine(f"{name:<18}: " + text.rstrip())
+        sep = LISTING_SEPARATOR
+        lw.WriteLine(sep.join(["Bend", "Angle (deg)", "R", "Straight before", "Straight after"]))
+        for k, b in enumerate(info["bends"]):
+            lw.WriteLine(sep.join([f"P{b['point']}"] + [self.fmt(v) for v in (
+                b["angle"], b["r"], info["straights"][k], info["straights"][k + 1])]))
+
+    def check_tube_units(self, body, curves):
+        # Tüp part'ının birimi çizimden farklıysa: NX eğrileri hangi birimde verdi?
+        # Tahmin yok: path'in uçları ve ek yerleri, gövdenin kenar köşelerine hangi
+        # ölçekte denk geliyorsa o kullanılır. Birimler aynıysa hiçbir şey değişmez.
+        proto = body.Prototype if getattr(body, "IsOccurrence", False) else body
+        tube_inch = self.part_is_inch(getattr(proto, "OwningPart", None))
+        work_inch = self.part_is_inch(self.__dict__.get("workPart"))
+        if tube_inch is None or work_inch is None or tube_inch == work_inch:
+            return
+        factor = 25.4 if tube_inch else 1 / 25.4
+        names = "tube part is in inches, drawing is in mm" if tube_inch else "tube part is in mm, drawing is in inches"
+        error = {}
+        try:
+            verts = [self._v(p) for e in body.GetEdges() for p in e.GetVertices()]
+            for k in (1.0, factor):
+                self._faz3_scale = k
+                try:
+                    chain = self.chain_segments(self.segments_for(curves))
+                    joints = [chain[0]["p0"]] + [g["p1"] for g in chain]
+                    # iki yönlü: path uçları → gövde köşeleri ve gövde köşeleri → path
+                    error[k] = max([min(self._dist(end, v) for v in verts)
+                                    for end in (joints[0], joints[-1])] +
+                                   [min(self._dist(v, j) for j in joints) for v in verts])
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self._faz3_scale = 1.0
+        a, b = error.get(1.0), error.get(factor)
+        if a is not None and b is not None and b < a / 5:
+            self._faz3_scale = factor
+            self._faz3_unit_note = f"Units: {names}. Coordinates and R were converted to drawing units."
+        elif a is not None and b is not None and a < b / 5:
+            self._faz3_unit_note = f"Units: {names}. NX already returned drawing units, no conversion."
+        else:
+            self._faz3_unit_note = (f"WARNING: {names}. Units could not be verified against the body; "
+                                    "check the coordinates and R by measuring.")
+
+    def segments_for(self, curves):
+        # Eğrileri segmentlere çevirir; Faz 3'te gerekiyorsa birim ve component dönüşümü uygular
+        segs = [self.curve_segment(c) for c in curves]
+        k = getattr(self, "_faz3_scale", 1.0)
+        if k != 1.0:
+            for s in segs:
+                s["p0"], s["p1"], s["len"] = self._mul(s["p0"], k), self._mul(s["p1"], k), s["len"] * k
+                if s["r"] is not None:
+                    s["r"] *= k
+        comp = getattr(self, "_faz3_component", None)
+        if comp is not None:
+            pt, vec = self.component_transform(comp)
+            for s in segs:
+                s["p0"], s["p1"] = pt(s["p0"]), pt(s["p1"])
+                s["t0"], s["t1"] = vec(s["t0"]), vec(s["t1"])
+        return segs
+
+    # ==================================================================
+    # EXCEL'E AKTARMA (v1.16) — ek kütüphane gerektirmez (zipfile + XML)
+    # ==================================================================
+    @staticmethod
+    def _xml_text(t):
+        return (str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace('"', "&quot;"))
+
+    @classmethod
+    def write_xlsx(cls, path, sheet_name, rows, col_widths=None):
+        # rows: [[hücre, ...], ...]; hücre = str | float | int | None | ("b", metin) kalın
+        #       | ("t", metin) kenarlıklı metin
+        #       | ("h", metin) başlık | ("n", sayı) 0,00 biçimli sayı
+        import zipfile
+        def col(n):
+            s = ""
+            while n >= 0:
+                s = chr(65 + n % 26) + s
+                n = n // 26 - 1
+            return s
+        xml_rows = []
+        for r, row in enumerate(rows, 1):
+            cells = []
+            for c, v in enumerate(row):
+                ref = f"{col(c)}{r}"
+                style, val = 0, v
+                if isinstance(v, tuple):
+                    style = {"b": 1, "h": 3, "n": 2, "t": 4}[v[0]]
+                    val = v[1]
+                if val is None or val == "":
+                    if style:
+                        cells.append(f'<c r="{ref}" s="{style}"/>')
+                    continue
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    cells.append(f'<c r="{ref}" s="{style or 2}"><v>{float(val)!r}</v></c>')
+                else:
+                    cells.append(f'<c r="{ref}" s="{style}" t="inlineStr"><is><t xml:space="preserve">'
+                                 f'{cls._xml_text(val)}</t></is></c>')
+            xml_rows.append(f'<row r="{r}">{"".join(cells)}</row>')
+        cols = ""
+        if col_widths:
+            cols = "<cols>" + "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>'
+                                      for i, w in enumerate(col_widths, 1)) + "</cols>"
+        sheet = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                 f'{cols}<sheetData>{"".join(xml_rows)}</sheetData></worksheet>')
+        styles = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                  '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                  '<numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+                  '<fonts count="3"><font><sz val="11"/><name val="Calibri"/></font>'
+                  '<font><b/><sz val="11"/><name val="Calibri"/></font>'
+                  '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>'
+                  '<fills count="3"><fill><patternFill patternType="none"/></fill>'
+                  '<fill><patternFill patternType="gray125"/></fill>'
+                  '<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E79"/><bgColor indexed="64"/></patternFill></fill></fills>'
+                  '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>'
+                  '<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/><diagonal/></border></borders>'
+                  '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+                  '<cellXfs count="5">'
+                  '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+                  '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+                  '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>'
+                  '<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1">'
+                  '<alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
+                  '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>'
+                  '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+                  '</styleSheet>')
+        name = cls._xml_text(sheet_name[:31])
+        files = {
+            "[Content_Types].xml": ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+                '</Types>'),
+            "_rels/.rels": ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                '</Relationships>'),
+            "xl/workbook.xml": ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                f'<sheets><sheet name="{name}" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+            "xl/_rels/workbook.xml.rels": ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+                '</Relationships>'),
+            "xl/worksheets/sheet1.xml": sheet,
+            "xl/styles.xml": styles,
+        }
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, data in files.items():
+                z.writestr(n, data.encode("utf-8"))
+        return path
+
+    def export_folder(self):
+        # Excel dosyası Windows'un geçici klasörüne yazılır ve hemen açılır.
+        # Saklamak isteyen Excel'den "Farklı Kaydet" ile istediği yere kaydeder.
+        import tempfile
+        folder = os.path.join(tempfile.gettempdir(), "tube_c")
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
+    def open_in_excel(self, rows=None):
+        # Satırları geçici .xlsx'e yazar ve Excel'de açar. Dosya yolunu döndürür.
+        if rows is None:
+            rows = self.current_rows()
+        if not rows:
+            raise Exception("No points to export to Excel. Select points, path curves or a tube body.")
+        if self.unresolved_text(rows):
+            raise Exception(self.unresolved_text(rows))
+        rules = self.get_point_rules(rows)
+        self.check_point_numbers(rules, len(rows))
+        path = self.export_excel(rows, rules)
+        try:
+            os.startfile(path)          # Windows: varsayılan programla (Excel) aç
+        except AttributeError:
+            pass                        # Windows değilse sadece dosya yazılır
+        return path
+
+    def radius_parts(self, index, rules, auto_radius=None):
+        # R değeri, toleransı ve referans mı: (r, tol, ref) veya None
+        item = rules["radius"].get(index)
+        if item is None and auto_radius is not None:
+            item = (auto_radius, None, False)
+        if item is None:
+            return None
+        r, tol, ref = item
+        if ref:
+            return (r, None, True)
+        if tol is None:
+            tol = rules["default"]
+        return (r, tol if tol != 0 else None, False)
+
+    def export_excel(self, rows, rules):
+        import datetime
+        KIND = {"fit": "Fitting point", "uc": "Path end", "kose": "Corner (bend)"}
+        FORM = {"ref": "Reference", "plain": "No tolerance", "tol": "With tolerance"}
+        try:
+            part_name = self.workPart.Leaf
+        except Exception:
+            part_name = "tube"
+        now = datetime.datetime.now()
+        safe = "".join(ch if (ch.isalnum() or ch in "-_ ") else "_" for ch in str(part_name)).strip() or "tube"
+        base = os.path.join(self.export_folder(), f"{safe}_coordinates_{now:%Y%m%d_%H%M%S}")
+        path, k = base + ".xlsx", 2
+        while os.path.exists(path):         # önceki dosya Excel'de açık olabilir
+            path, k = f"{base}_{k}.xlsx", k + 1
+        header = [("h", t) for t in ("Point", "Point type", "Format", "X", "Y", "Z", "Tolerance ±",
+                                      "R", "R tolerance ±", "R format", "X in table", "Y in table", "Z in table", "R in table")]
+        data = [
+            [("b", "COORDINATE TABLE")],
+            [("b", "Part"), str(part_name)],
+            [("b", "Date"), f"{now:%d.%m.%Y %H:%M}"],
+            [("b", "Source"), ("Phase 3 (tube body)" if self.selected_tube_body() is not None else
+                               "Phase 2 (path curves)" if self.is_faz2() else "Phase 1 (selected points)")],
+            [("b", "General tolerance ±"), float(rules["default"])],
+            [("b", "Version"), f"tube_c {VERSION}"],
+            [],
+            header,
+        ]
+        for i, r in enumerate(rows, 1):
+            x, y, z = r["local"]
+            kind, tol = self.point_kind(i, rules, r.get("default"))
+            rp = self.radius_parts(i, rules, r.get("radius"))
+            T = lambda v: ("t", v)
+            data.append([
+                T(f"P{i}"), T("Fitting port (off axis)" if r.get("port") else "Point on tube side" if r.get("side") else
+                  KIND.get(r.get("kind"), "Selected point")), T(FORM[kind]),
+                x, y, z, tol if kind == "tol" else ("t", ""),
+                rp[0] if rp else ("t", ""), rp[1] if (rp and rp[1] is not None) else ("t", ""),
+                T(("Reference" if rp[2] else ("With tolerance" if rp[1] else "No tolerance")) if rp else "-"),
+                T(self.cell_text(i, x, rules, r.get("default"))),
+                T(self.cell_text(i, y, rules, r.get("default"))),
+                T(self.cell_text(i, z, rules, r.get("default"))),
+                T(self.radius_text(i, rules, r.get("radius"))),
+            ])
+        info = self.info_of_rows(rows)
+        if info:
+            data += [[], [("b", "TUBE INFO")]]
+            data += [[("b", name), val, self.inch_text(val) if name.startswith(self.INCH_ROWS) else None]
+                     for name, val in self.tube_info_rows(info)]
+            data += [[], [("h", t) for t in ("Bend", "Angle (deg)", "R", "Straight before", "Straight after")]]
+            data += [[("t", f"P{b['point']}"), b["angle"], b["r"], info["straights"][k], info["straights"][k + 1]]
+                     for k, b in enumerate(info["bends"])]
+        widths = [24, 24, 13, 11, 11, 11, 11, 10, 12, 12, 15, 15, 15, 15]
+        return self.write_xlsx(path, "Coordinates", data, widths)
+
+    # ==================================================================
+    # KATMANLAR:  KAYNAK  →  NOKTA LİSTESİ (rows)  →  ÇIKTI
+    #
+    #   Kaynak : Noktaların nereden geldiği.
+    #            Faz 1: build_rows_from_points (seçilen pointler)
+    #            Faz 2/3: eğrilerden / Tube gövdesinden aynı biçimde row üretecek.
+    #   Row    : {"abs":    Point3d   mutlak koordinat (numaralar için)
+    #             "local":  (x, y, z) CSYS'ye göre, 2 basamağa yuvarlanmış (tablo için)
+    #             "radius": otomatik R (Faz 1'de None; Faz 2'de yaydan gelecek)
+    #             "obj":    NX nesnesi (vurgulama için) veya None}
+    #   Çıktı  : write_point_listing, place_point_notes, create_coordinate_table,
+    #            write_summary. Kaynaktan bağımsızdır.
+    # ==================================================================
+    @staticmethod
+    def norm(val):
+        # 2 basamağa yuvarla, -0.00 → 0.00
+        r = round(val, 2)
+        return 0.0 if r == 0.0 else r
+
+    def build_rows_from_points(self, points, origin=None, orientation=None):
+        # KAYNAK (Faz 1): seçilen NX pointlerinden nokta listesi
+        rows = []
+        for p in points:
+            abs_pt = p.Coordinates
+            loc = self.transform_point(abs_pt, origin, orientation) if origin is not None else abs_pt
+            rows.append({"abs": abs_pt,
+                         "local": (self.norm(loc.X), self.norm(loc.Y), self.norm(loc.Z)),
+                         "radius": None,
+                         "obj": p})
+        return rows
+
+    def print_transformed_points_table(self, selected_points, origin, orientation):
+        # Faz 1 giriş noktası (apply_cb buradan çağırır)
+        return self.create_outputs(self.build_rows_from_points(selected_points, origin, orientation))
+
+    def create_outputs(self, rows, report=None):
+        # ÇIKTI: tüm çıktıları tek undo noktası altında üretir.
+        # Dönüş: 0 = tamam, 1 = hata (NX, OK'te dialog'u açık tutsun)
+        undo_all = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Tube Point Coordinate Table")
+        self.clear_highlight()
+        try:
+            if self.unresolved_text(rows):
+                raise Exception(self.unresolved_text(rows))
+            rules = self.get_point_rules(rows)
+            self.check_point_numbers(rules, len(rows))
+            lw = self.theSession.ListingWindow
+            lw.Open()
+            lw.WriteLine(f"tube_c {VERSION}")
+            for line in list(report or []) + self.position_warnings(rows):
+                lw.WriteLine(line)
+            self.write_point_listing(lw, rows, rules)
+            info = self.info_of_rows(rows)
+            if info:
+                self.write_tube_info(lw, info)
+
+            notes_on = self.toggle_value(self.noteToggle, self.toggle0.Value)
+            note_view = self.place_point_notes(lw, rows) if notes_on else None
+
+            table_size = None
+            if self.toggle0.Value == True:
+                table_size = self.create_coordinate_table(lw, rows, rules)
+
+            # Özet: her nokta yalnızca geçerli olan biçimde görünsün
+            kinds = {i: self.point_kind(i, rules, r.get("default"))[0] for i, r in enumerate(rows, 1)}
+            auto_r = {i for i, r in enumerate(rows, 1) if r.get("radius") is not None
+                      and rules["radius"].get(i, (r["radius"],))[0] == r["radius"]}
+            summary_rules = dict(rules, ref={i for i, k in kinds.items() if k == "ref"},
+                                 plain={i for i, k in kinds.items() if k == "plain"},
+                                 tol={i: t for i, t in rules["tol"].items() if kinds.get(i) == "tol"},
+                                 radius={i: v for i, v in rules["radius"].items() if i not in auto_r},
+                                 auto_radius=auto_r)
+            hidden = (rules["ref"] & (rules["plain"] | set(rules["tol"]))) | (rules["plain"] & set(rules["tol"]))
+            if hidden:
+                lw.WriteLine("Note: " + self.points_text(hidden) + " written in more than one field. "
+                             "Priority: Reference > No tolerance > Custom tolerance.")
+            self.write_summary(lw, len(rows), notes_on, note_view, summary_rules, table_size)
+
+        except Exception as ex:
+            # Yarım kalan numara/tabloyu sil: işlem başlamadan önceki hale dön
+            undo_msg = "All changes were undone."
+            try:
+                self.theSession.UndoToMark(undo_all, None)
+            except Exception:
+                undo_msg = "Automatic undo failed. Use Ctrl+Z to undo."
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error,
+                                         str(ex) + "\n\n" + undo_msg)
+            return 1
+        return 0
+
+    def write_point_listing(self, lw, rows, rules):
+        # Sütunlar LISTING_SEPARATOR ile ayrılır (varsayılan TAB): satırlar kopyalanıp
+        # Excel'e yapıştırılınca her değer kendi hücresine düşer.
+        sep = LISTING_SEPARATOR
+        lw.WriteLine("Point coordinates relative to the selected CSYS (in order):")
+        lw.WriteLine(sep.join(["Point", "X", "Y", "Z", "R"]))
+        lw.WriteLine("-" * 45)
+        for index, r in enumerate(rows, start=1):
+            x, y, z = r["local"]
+            lw.WriteLine(sep.join([f"P{index}", self.fmt(x), self.fmt(y), self.fmt(z),
+                                   self.radius_text(index, rules, r["radius"])]))
+        if rows:
+            (x1, y1, z1), (x2, y2, z2) = rows[0]["local"], rows[-1]["local"]
+            end_to_end = ((x2 - x1) ** 2 + (y2 - y1) ** 2 + (z2 - z1) ** 2) ** 0.5
+            lw.WriteLine("-" * 45)
+            lw.WriteLine("{:<5}{:<10.2f}".format("End to End= ", end_to_end).replace(".", ","))
+
+    def place_point_notes(self, lw, rows):
+        # Noktalara P1, P2... numaralarını yazar; kullanılan view'u döndürür
+        note_offset = self.double_value(self.noteOffset, 8.0)
+        view_name = self.noteView.Value.strip() if self.noteView is not None else ""
+        view = self.get_drafting_view(view_name or None)
+        lw.WriteLine("-" * 45)
+        lw.WriteLine("View used for point numbers: " + view.Name + self.view_scale_text(view))
+        lw.WriteLine("Views on the sheet: " + ", ".join(self.sheet_view_names()))
+        k = self.map_unit_factor(view)
+        if k != 1.0:
+            lw.WriteLine(f"Unit correction applied: x{k:g} (inch -> mm)")
+        # Tüm numaraların yerini önceden hesapla: birbirine ve noktalara binmesin
+        draw_pts = [self.model_to_drawing(view, r["abs"]) for r in rows]
+        places = self.layout_labels([(d.X, d.Y) for d in draw_pts],
+                                    [f"P{i}" for i in range(1, len(rows) + 1)],
+                                    NOTE_TEXT_SIZE, note_offset)
+        for index, r in enumerate(rows, start=1):
+            # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo için
+            self.point_note(index, r["abs"], view, note_offset, note_offset, places[index - 1])
+        return view
+
+    def create_coordinate_table(self, lw, rows, rules):
+        # Tablo düzeni (satır, sütun), 0'dan başlar:
+        #   satır 0: başlık, satır 1: sütun adları, satır 2..: noktalar
+        #   sütun 0: Nokta, 1: X, 2: Y, 3: Z, 4: R (sadece 5 sütunda)
+        n_rows = len(rows) + 2
+        has_radius = bool(rules["radius"]) or any(r["radius"] is not None for r in rows)
+        n_cols = 4 if (n_rows <= 4 and not has_radius) else 5
+
+        mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Tabular Note")
+        builder = self.workPart.Annotations.TableSections.CreateTableSectionBuilder(NXOpen.Annotations.TableSection.Null)
+        builder.Style.TableCellStyle.TextAlignment = NXOpen.Annotations.TableCellStyleBuilder.TextAlignmentType.MidCenter
+        # Hücreler yazıya göre sığsın (wrap yok)
+        try:
+            fit_type = NXOpen.Annotations.TableCellStyleBuilder.FitMethodType
+            builder.Style.TableCellStyle.SetFitMethods([getattr(fit_type, n) for n in TABLE_FIT_METHODS])
+        except Exception as fit_ex:
+            lw.WriteLine("Warning: cell fit setting could not be applied: " + str(fit_ex))
+        builder.NumberOfRows = n_rows
+        builder.NumberOfColumns = n_cols
+        builder.Origin.Origin.SetValue(NXOpen.TaggedObject.Null, NXOpen.View.Null, self.get_table_origin())
+        section = builder.Commit()
+        self.theSession.SetUndoMarkName(mark, "Tabular Note")
+        self.theSession.SetUndoMarkVisibility(mark, None, NXOpen.Session.MarkVisibility.Visible)
+        builder.Destroy()
+
+        self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Edit Cell")
+        # Az önce oluşturulan tabloyu doğrudan al (ENTITY numarası tahmini yok)
+        table, tabnote = self.get_table_of_section(section)
+
+        self.set_cell(table, tabnote, 0, 0, TABLE_TITLE)
+        # Başlık satırını tüm sütunlar boyunca birleştir (olmazsa tablo yine çizilir)
+        if not self.merge_cells(tabnote, 0, 0, 0, n_cols - 1):
+            lw.WriteLine("Warning: title cells could not be merged.")
+        for col, title in enumerate(["NOKTA / \npoint", "X", "Y", "Z", "R"][:n_cols]):
+            self.set_cell(table, tabnote, 1, col, title)
+
+        for index, r in enumerate(rows, start=1):
+            x, y, z = r["local"]
+            row = index + 1  # P1 → satır 2
+            self.set_cell(table, tabnote, row, 0, f"P{index}")
+            self.set_cell(table, tabnote, row, 1, self.cell_text(index, x, rules, r.get("default")))
+            self.set_cell(table, tabnote, row, 2, self.cell_text(index, y, rules, r.get("default")))
+            self.set_cell(table, tabnote, row, 3, self.cell_text(index, z, rules, r.get("default")))
+            if n_cols == 5:
+                self.set_cell(table, tabnote, row, 4, self.radius_text(index, rules, r["radius"]))
+
+        # Tablo yazıldıktan sonra her hücreye Fit Methods uygula (journal yöntemi)
+        failed = self.apply_fit_methods(tabnote, n_rows, n_cols)
+        if failed:
+            lw.WriteLine(f"Warning: cell fit setting could not be applied to {failed} cells.")
+        self.create_table_note(lw, rows, rules, tabnote, n_rows)
+        return (n_rows, n_cols)
+
+    # ---- v1.29 tablonun altındaki koordinat notu ----
+    def find_planes(self, rows, rules):
+        # Koordinat düzlemlerini tanımlayan noktaları bulur.
+        # P1 orijinde olmalı. a, b: P1 ile aynı koordinat düzleminde ve P1 ile aynı doğruda
+        # olmayan iki nokta; biri (line) bir eksenin üzerinde olmalı ki 2. düzlem kesinleşsin.
+        # Dönüş: {"a","b","line","p1","p2","p3"} veya None
+        tol = 0.011                                # tablo 2 basamağa yuvarlı
+        zero = lambda v: abs(v) <= tol
+        if not rows or not all(zero(v) for v in rows[0]["local"]):
+            return None
+        planes = {0: "YZ", 1: "XZ", 2: "XY"}       # normal ekseni → düzlem adı
+        index = range(2, len(rows) + 1)
+        # Önce büküm köşeleri, sonra referans olmayan noktalar, en son hepsi
+        for group in ([i for i in index if rows[i - 1].get("kind") == "kose"],
+                      [i for i in index if self.point_kind(i, rules, rows[i - 1].get("default"))[0] != "ref"],
+                      list(index)):
+            for x, a in enumerate(group):
+                for b in group[x + 1:]:
+                    pa, pb = rows[a - 1]["local"], rows[b - 1]["local"]
+                    size = self._len(pa) * self._len(pb)
+                    cross = (pa[1] * pb[2] - pa[2] * pb[1], pa[2] * pb[0] - pa[0] * pb[2], pa[0] * pb[1] - pa[1] * pb[0])
+                    if size == 0 or self._len(cross) < 0.02 * size:
+                        continue                    # P1 ile (neredeyse) aynı doğruda
+                    normal = next((k for k in range(3) if zero(pa[k]) and zero(pb[k])), None)
+                    if normal is None:
+                        continue
+                    for n, p in ((a, pa), (b, pb)):
+                        axis = [k for k in range(3) if not zero(p[k])]
+                        if len(axis) == 1:
+                            other = 3 - normal - axis[0]
+                            return {"a": a, "b": b, "line": n, "p1": planes[normal],
+                                    "p2": planes[axis[0]], "p3": planes[other]}
+        return None
+
+    def table_note_lines(self, rows, rules):
+        # Notun satırları (NX biçim kodlarıyla). Dönüş: (satırlar, düzlem bilgisi veya None)
+        mark = lambda i: f"<C{TABLE_NOTE_POINT_SCALE:g}>P{i}<C>"
+        dist = self._dist(self._v(rows[0]["abs"]), self._v(rows[-1]["abs"]))
+        if self.part_is_inch(self.__dict__.get("workPart")):
+            dist *= 25.4
+        values = {"first": mark(1), "last": mark(len(rows)), "dist": self.fmt(dist)}
+        lines = [t.format(**values) for t in TABLE_NOTE_DISTANCE]
+        found = self.find_planes(rows, rules)
+        if found:
+            values.update({k: mark(v) if isinstance(v, int) else v for k, v in found.items()})
+            lines += [""] + [t.format(**values) for t in TABLE_NOTE_PLANES]
+        return [t or " " for t in lines], found
+
+    def table_height(self, lw, tabnote, n_rows):
+        # Tablonun sheet üzerindeki yüksekliği (mm)
+        try:
+            self.ufs.Tabnot.Update(tabnote)
+        except Exception:
+            pass
+        try:
+            total = sum(float(self.ufs.Tabnot.AskRowHeight(self.ufs.Tabnot.AskNthRow(tabnote, r)))
+                        for r in range(n_rows))
+            if total > 0:
+                return total * 25.4 if total / n_rows < 1.5 else total   # inç gelmişse mm'ye çevir
+        except Exception as ex:
+            lw.WriteLine(f"Warning: table height could not be read, note position is approximate: {ex}")
+        return n_rows * 12.0
+
+    def create_table_note(self, lw, rows, rules, tabnote, n_rows):
+        # Not eklenemezse tablo yine kalır; sebep Listing'e yazılır
+        builder = None
+        try:
+            lines, found = self.table_note_lines(rows, rules)
+            top = self.get_table_origin()
+            y = top.Y - self.table_height(lw, tabnote, n_rows) - TABLE_NOTE_GAP
+            builder = self.workPart.Annotations.CreateDraftingNoteBuilder(NXOpen.Annotations.SimpleDraftingAid.Null)
+            builder.VerticalText = False
+            builder.Text.TextBlock.SetText(lines)
+            builder.Style.LetteringStyle.GeneralTextSize = TABLE_NOTE_SIZE
+            builder.Origin.Anchor = NXOpen.Annotations.OriginBuilder.AlignmentPosition.TopLeft
+            builder.Origin.Origin.SetValue(NXOpen.TaggedObject.Null, NXOpen.View.Null,
+                                           NXOpen.Point3d(top.X, y, 0.0))
+            builder.Origin.SetInferRelativeToGeometry(False)
+            builder.Commit()
+            if found:
+                lw.WriteLine(f"Coordinate note: {found['p1']} plane from P1, P{found['a']}, P{found['b']}; "
+                             f"{found['p2']} plane perpendicular to line P1-P{found['line']}")
+            else:
+                lw.WriteLine("WARNING: Coordinate planes were NOT written in the note. P1 must be at the CSYS origin, "
+                             "one point must be on an axis and another in the same coordinate plane.")
+        except Exception as ex:
+            lw.WriteLine(f"WARNING: The coordinate note could not be created: {ex}")
+        finally:
+            if builder is not None:
+                builder.Destroy()
+
+    def transform_point(self, point, origin, orientation):
+        # Noktayı koordinat sistemine göre dönüştür
+        translated_point = NXOpen.Point3d(
+            point.X - origin.X,
+            point.Y - origin.Y,
+            point.Z - origin.Z
+        )
+
+        # Dönüşüm matrisini uygula
+        transformed_point = NXOpen.Point3d(
+            orientation.Element.Xx * translated_point.X + orientation.Element.Xy * translated_point.Y + orientation.Element.Xz * translated_point.Z,
+            orientation.Element.Yx * translated_point.X + orientation.Element.Yy * translated_point.Y + orientation.Element.Yz * translated_point.Z,
+            orientation.Element.Zx * translated_point.X + orientation.Element.Zy * translated_point.Y + orientation.Element.Zz * translated_point.Z
+        )
+
+        return transformed_point
+
+    def GetBlockProperties(self, blockID):
+        try:
+            return self.theDialog.GetBlockProperties(blockID)
+        except Exception as ex:
+            # ---- Enter your exception handling code here -----
+            self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+
+        return None
+
+def main():
+    theDeep_test = None
+    try:
+        theDeep_test = Deep_test()
+        # The following method shows the dialog immediately
+        theDeep_test.Show()
+    except Exception as ex:
+        # ---- Enter your exception handling code here -----
+        NXOpen.UI.GetUI().NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
+    finally:
+        if theDeep_test != None:
+            theDeep_test.Dispose()
+            theDeep_test = None
+
+def GetUnloadOption(arg):
+    # NX bu kodu iş bitince hemen hafızadan atsın. Böylece dosyada yapılan
+    # değişiklikler, NX'i yeniden başlatmadan bir sonraki çalıştırmada geçerli olur.
+    return NXOpen.Session.LibraryUnloadOption.Immediately
+
+if __name__ == '__main__':
+    main()

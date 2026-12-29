@@ -398,6 +398,14 @@
 #                     ve ölçü Listing'e yazılır. Hiçbir şey değiştirilmez.
 #                   - Resimdeki diğer tablolar da kısaca listelenir.
 #                   - Sheet satırı kısaldı: "SHT01 (1/1)" (kutuya sığmıyordu).
+# v1.45 2026-12-29  Otomatik 3D Centerline (ikinci sekme, eklenen görünümde):
+#                   - Her düz kısma bir çizgi. Uzatma, iki uçtaki P noktasını
+#                     CENTERLINE_PAST kadar geçecek şekilde hesaplanır; komşu çizgiler
+#                     P noktalarında kesişir. Düz fittingin ekseni de bu çizginin içinde.
+#                   - Dirsek ağzı gibi başka eksenlere ayrı çizgi. Cıvata delikleri hariç.
+#                   - Şimdilik iki uçta aynı uzatma kullanılıyor (uzun olanı).
+#                   - Çizgi ayarları kullanıcının NX journal'ından (CENTERLINE).
+#                   - Atılamazsa resim yine oluşur, Listing'de UYARI.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -416,7 +424,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.44"
+VERSION = "v1.45"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -471,6 +479,10 @@ CSYS_LAYER = 81         # TABLE_CSYS (X, Y, Z okları); görünür
 SMOOTH_EDGE_WIDTH = "Three"     # Smooth Edges kalınlığı: One=0,13 Two=0,18 Three=0,25 Four=0,35 mm
 # "Read Tables" düğmesinin okuduğu tablolar (NX'teki tablo adları)
 READ_TABLES = ("DATUM TABLE", "ANTET TABLE 1", "ANTET TABLE 2", "LAST LETTER TABLE")
+# 3D Centerline ayarları (kullanıcının NX'teki değerleri, mm)
+CENTERLINE = {"Gap": 1.5, "Size": 3.0}
+CENTERLINE_PAST = 10.0  # çizgi, uçtaki P noktasını bu kadar geçer (sheet üzerinde mm)
+CENTERLINE_COLOR, CENTERLINE_WIDTH = "Pale Brown", "Three"
 # Sheet dış ölçüleri, inç (genişlik, yükseklik)
 SHEET_SIZES = (("D", 34, 22), ("E", 44, 34), ("J1", 66, 34), ("J2", 88, 34), ("J3", 99, 34))
 
@@ -4325,6 +4337,154 @@ class Deep_test:
             return f"WARNING: Smooth Edges of {view.Name} could not be set: {ex}. " \
                    "Set them in the view settings (Smooth Edges)"
 
+    def body_faces(self, body, only=None):
+        # Gövdenin düz olmayan yüzeyleri ve dairesel kenarları:
+        # [(yüzey, [(merkez, normal, yarıçap)])]; only: yalnız bu yüzey türü
+        comp = body.OwningComponent if getattr(body, "IsOccurrence", False) else None
+        faces, seen = [], {}
+        for f in body.GetFaces():
+            if f.SolidFaceType == NXOpen.Face.FaceType.Planar or (only is not None and f.SolidFaceType != only):
+                continue
+            circles = []
+            for e in f.GetEdges():
+                if e.Tag not in seen:                    # kenar iki yüzeyde ortak, bir kez oku
+                    try:
+                        seen[e.Tag] = self.edge_circle(e, comp)
+                    except Exception:
+                        seen[e.Tag] = None
+                if seen[e.Tag] is not None:
+                    circles.append(seen[e.Tag][:3])
+            if circles:
+                faces.append((f, circles))
+        return faces
+
+    def axis_offset(self, q, c, n):
+        # q noktasının (c, n) doğrusuna uzaklığı
+        d = self._sub(q, c)
+        return self._len(self._sub(d, self._mul(n, self._dot(d, n))))
+
+    def cylinders(self, body, outer):
+        # Silindir yüzeyler: [{"face", "ring", "c", "n", "ends"}]; ends: iki uçtaki daire merkezleri
+        # outer: yalnız en büyük yarıçaptakiler (tüpün dış yüzeyi)
+        faces = self.body_faces(body, NXOpen.Face.FaceType.Cylindrical)
+        big = max((c[2] for _, cs in faces for c in cs), default=0.0)
+        found = []
+        for f, cs in faces:
+            c, n, r = cs[0]
+            if outer and abs(r - big) > 0.02:
+                continue
+            by_t = sorted(cs, key=lambda d: self._dot(d[0], n))
+            found.append({"face": f, "ring": cs[0], "c": c, "n": n, "ends": (by_t[0][0], by_t[-1][0])})
+        return found
+
+    def straight_lines(self, pts):
+        # Sıralı P noktalarından düz kısımlar; aynı doğrudaki ardışık noktalar birleşir (P1-P2-P3)
+        lines = []
+        for a, b in zip(pts, pts[1:]):
+            if self._dist(a, b) < 0.01:
+                continue
+            if lines and all(self.axis_offset(q, a, self._unit(self._sub(b, a))) <= 0.1 for q in lines[-1]):
+                lines[-1] = (lines[-1][0], b)
+            else:
+                lines.append((a, b))
+        return lines
+
+    def centerline_items(self, body, fittings, rows, axes, scale):
+        # Dönüş: [(yüzey, daire, uzatma mm)], çizgisi olmayan düz kısım sayısı
+        pts = [self._v(r["abs"]) for r in rows]
+        k = scale[0] / scale[1]
+        flat = lambda a, b: k * math.hypot(*(self._dot(self._sub(a, b), ax) for ax in axes[:2]))   # görünümde uzunluk
+        length = lambda cyl: self._dist(*cyl["ends"])
+
+        def item(cyl, a, b):
+            # a, b: çizginin geçmesi gereken uç noktalar. Yüzeyin içinde kalan uca yalnız pay eklenir
+            n, (e0, e1) = cyl["n"], cyl["ends"]
+            lo, hi = sorted((a, b), key=lambda q: self._dot(q, n))
+            need = [flat(lo, e0) if self._dot(lo, n) < self._dot(e0, n) else 0.0,
+                    flat(hi, e1) if self._dot(hi, n) > self._dot(e1, n) else 0.0]
+            return cyl["face"], cyl["ring"], round(max(need) + CENTERLINE_PAST, 2)
+
+        items, used, missing = [], [], 0
+        ends = [self._v(r["abs"]) for r in rows if r.get("kind") == "fit"]
+        tube = self.cylinders(body, True)
+        for a, b in self.straight_lines(pts):
+            n = self._unit(self._sub(b, a))
+            lo, hi = self._dot(a, n), self._dot(b, n)
+            fits = [c for c in tube if all(self.axis_offset(e, a, n) <= 0.1 and
+                                           lo - 0.1 <= self._dot(e, n) <= hi + 0.1 for e in c["ends"])]
+            if fits:
+                used.append((a, n))
+                if abs(self._dot(n, axes[2])) <= 0.999:           # eksen bize bakmıyorsa
+                    items.append(item(max(fits, key=length), a, b))
+            elif not any(self._dist(q, p) < 0.01 for q in ends for p in (a, b)):
+                missing += 1                                      # P1-P2 dirsekte düz kısım değildir, sayılmaz
+        on_fit = [self._v(r["abs"]) for r in rows if r.get("kind") in ("fit", "uc")]
+        for fitting in fittings:
+            best = []                                             # tüp çizgisinde olmayan eksenler
+            for c in self.cylinders(fitting, False):
+                n = c["n"]
+                mine = [q for q in on_fit if self.axis_offset(q, c["c"], n) <= 0.1]
+                if not mine or abs(self._dot(n, axes[2])) > 0.999 or \
+                        any(abs(self._dot(n, m)) > 0.9999 and self.axis_offset(q, c["c"], n) <= 0.1 for q, m in used):
+                    continue
+                near = min(mine, key=lambda q: min(self._dist(q, e) for e in c["ends"]))
+                old = next((x for x in best if abs(self._dot(x[0]["n"], n)) > 0.9999
+                            and self.axis_offset(x[0]["c"], c["c"], n) <= 0.1), None)
+                if old is None:
+                    best.append([c, near])
+                elif length(c) > length(old[0]):
+                    old[:] = [c, near]
+            items += [item(c, q, q) for c, q in best]
+        return items, missing
+
+    def add_centerline(self, view, face, ring, extension):
+        # Yüzey üzerindeki nokta: uçtaki dairenin çevresinden
+        mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "3D Centerline")
+        builder = self.workPart.Annotations.Centerlines.CreateCenterline3dBuilder(NXOpen.Annotations.Centerline3d.Null)
+        try:
+            for name, value in CENTERLINE.items():
+                setattr(builder.Settings, name, value)
+            try:
+                builder.Settings.Color = self.workPart.Colors.Find(CENTERLINE_COLOR)
+                builder.Settings.Width = getattr(NXOpen.Annotations.CenterlineSettingsBuilder.CenterlineThickness,
+                                                 CENTERLINE_WIDTH)
+            except Exception as ex:
+                self.log(f"[centerline] color or width could not be set, the NX default is used: {ex}")
+            builder.Settings.Extension = extension
+            c, n, r = ring
+            side = min(((1, 0, 0), (0, 1, 0), (0, 0, 1)), key=lambda a: abs(self._dot(a, n)))
+            u = self._unit(self._sub(side, self._mul(n, self._dot(side, n))))
+            builder.Face.Add(face, view, NXOpen.Point3d(*self._add(c, self._mul(u, r))))
+            builder.Commit()
+            builder.Destroy()
+        except Exception:
+            try:
+                builder.Destroy()
+            except Exception:
+                pass
+            self.theSession.UndoToMark(mark, None)
+            raise
+
+    def add_centerlines(self, view, rows, axes, scale):
+        # Tüp ve fitting eksenlerine 3D Centerline. Dönüş: Listing satırları
+        body = self.selected_tube_body()
+        if body is None:
+            return ["Centerlines       : not created, a tube body (Phase 3) is needed"]
+        items, missing = self.centerline_items(body, self.selected_fittings(), rows, axes, scale)
+        count, errors = 0, []
+        for face, ring, extension in items:
+            try:
+                self.add_centerline(view, face, ring, extension)
+                count += 1
+            except Exception as ex:
+                errors.append(str(ex))
+        lines = [f"Centerlines       : {count} created, extended past the P points"] if count else []
+        if missing:
+            lines.append(f"WARNING: {missing} straight section(s) without a cylindrical tube face, no centerline there")
+        if errors:
+            lines.append(f"WARNING: {len(errors)} 3D centerline(s) could not be created: {errors[0]}")
+        return lines
+
     def create_drawing(self, lw, rows, rules):
         # Dönüş: (görünüm, tablo ölçüsü)
         w, h, scale = self.sheet_layout()
@@ -4352,6 +4512,10 @@ class Deep_test:
         tube = self.tube_band(view, rows, scale)
         self.place_point_notes(lw, rows, view, lambda points, texts: self.clear_labels(
             points, texts, NOTE_TEXT_SIZE, tube, blocked, (5.0, 5.0, w - 5.0, h - 5.0)))
+        try:
+            self._view_lines += self.add_centerlines(view, rows, axes, scale)
+        except Exception as ex:
+            self._view_lines.append(f"WARNING: 3D centerlines could not be created: {ex}")
         self._csys_saved = self.save_auto_csys()
         return view, table_size
 

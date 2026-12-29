@@ -391,6 +391,13 @@
 #                     (SHEET_SIZES). Listede yoksa "not a standard size".
 #                   - Açılışta ve her Apply'dan sonra yenilenir, Listing'e de yazılır.
 #                   - read_sheet: antet ve not yerleri de bu bilgiden bulunacak.
+# v1.44 2026-12-29  Resimdeki tabloları okuma: ikinci sekmede "Read Tables" düğmesi
+#                   (DLX: readTables).
+#                   - READ_TABLES'taki tablolar adına göre bulunur; adı yoksa ilk
+#                     iki satırında bu yazı olan tabloya bakılır. Hücreler, sol üst köşe
+#                     ve ölçü Listing'e yazılır. Hiçbir şey değiştirilmez.
+#                   - Resimdeki diğer tablolar da kısaca listelenir.
+#                   - Sheet satırı kısaldı: "SHT01 (1/1)" (kutuya sığmıyordu).
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -409,7 +416,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.43"
+VERSION = "v1.44"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -462,6 +469,8 @@ POINT_LAYER = 61        # modeldeki P noktaları (TABLE_P1...); görünür
 DATUM_LAYER = 71        # datum plane/axis'ler; eklenen görünümde gizlenir
 CSYS_LAYER = 81         # TABLE_CSYS (X, Y, Z okları); görünür
 SMOOTH_EDGE_WIDTH = "Three"     # Smooth Edges kalınlığı: One=0,13 Two=0,18 Three=0,25 Four=0,35 mm
+# "Read Tables" düğmesinin okuduğu tablolar (NX'teki tablo adları)
+READ_TABLES = ("DATUM TABLE", "ANTET TABLE 1", "ANTET TABLE 2", "LAST LETTER TABLE")
 # Sheet dış ölçüleri, inç (genişlik, yükseklik)
 SHEET_SIZES = (("D", 34, 22), ("E", 44, 34), ("J1", 66, 34), ("J2", 88, 34), ("J3", 99, 34))
 
@@ -582,6 +591,7 @@ class Deep_test:
             self.sheetName = self.find_optional("sheetName")       # v1.43: sheet bilgisi (salt okunur)
             self.sheetSize = self.find_optional("sheetSize")
             self.sheetScale = self.find_optional("sheetScale")
+            self.readTables = self.find_optional("readTables")     # v1.44: tablo okuma düğmesi
             self.excelButton = self.find_optional("excelButton")   # v1.17: anında Excel'de aç
             # Sıra düğmeleri (DLX'te varsa)
             self.btnUp = self.find_optional("btnUp")
@@ -695,6 +705,10 @@ class Deep_test:
                     self.log("Opened in Excel: " + path)
                 except Exception as ex:
                     self.theUI.NXMessageBox.Show("Excel", NXOpen.NXMessageBox.DialogType.Warning, str(ex))
+                return 0
+            rt = getattr(self, "readTables", None)
+            if rt is not None and block == rt:
+                self.list_tables()
                 return 0
             # Not: blokları == ile karşılaştır (NX her çağrıda farklı nesne verebilir)
             buttons = [(self.btnUp, self.MENU_UP), (self.btnDown, self.MENU_DOWN),
@@ -3668,6 +3682,99 @@ class Deep_test:
         self._model_shown = False
         return sheet
 
+    @staticmethod
+    def name_key(text):
+        # Ad karşılaştırması: büyük harf, tek boşluk
+        return " ".join(str(text or "").replace("İ", "I").replace("ı", "i").upper().split())
+
+    def drawing_tables(self):
+        # Part'taki bütün tablolar: [{"names", "cells" (satır listesi), "origin", "size", "error"}]
+        tab, found, seen = self.ufs.Tabnot, [], set()
+        for section in self.workPart.Annotations.TableSections:
+            info = {"names": [], "cells": [], "origin": None, "size": None, "error": ""}
+            try:
+                note = tab.AskTabularNoteOfSection(section.Tag)
+                if note in seen:                         # sayfaya bölünmüş tablonun ikinci parçası
+                    continue
+                seen.add(note)
+                info["names"].append(str(section.Name or ""))
+                try:
+                    info["names"].append(str(self.ufs.Obj.AskName(note) or ""))
+                except Exception:
+                    pass                                 # adı yok
+                rows = [tab.AskNthRow(note, r) for r in range(tab.AskNmRows(note))]
+                cols = [tab.AskNthColumn(note, c) for c in range(tab.AskNmColumns(note))]
+                info["cells"] = [[self.read_cell(r, c) for c in cols] for r in rows]
+                try:
+                    o = section.AnnotationOrigin
+                    info["origin"] = (o.X, o.Y)
+                    info["size"] = (sum(float(tab.AskColumnWidth(c)) for c in cols),
+                                    sum(float(tab.AskRowHeight(r)) for r in rows))
+                except Exception as ex:
+                    self.log(f"[table] position or size could not be read: {ex}")
+            except Exception as ex:
+                info["error"] = str(ex)
+            info["names"] = [n for n in dict.fromkeys(info["names"]) if n]
+            found.append(info)
+        return found
+
+    def read_cell(self, row, col):
+        # Ekranda görünen yazı (bağlı değerler çözülmüş); birleşik hücrenin boş kısmı ""
+        try:
+            cell = self.ufs.Tabnot.AskCellAtRowCol(row, col)
+            try:
+                text = self.ufs.Tabnot.AskEvaluatedCellText(cell)
+            except Exception:
+                text = self.ufs.Tabnot.AskCellText(cell)
+            return " / ".join(t.strip() for t in str(text or "").splitlines() if t.strip())
+        except Exception:
+            return ""
+
+    def find_table(self, tables, name):
+        # Önce tablonun adı, yoksa ilk iki satırındaki yazı. Dönüş: (tablolar, nasıl bulundu)
+        key = self.name_key(name)
+        by_name = [t for t in tables if key in map(self.name_key, t["names"])]
+        if by_name:
+            return by_name, "name"
+        return [t for t in tables if any(key in self.name_key(c) for row in t["cells"][:2] for c in row)], "text"
+
+    def list_tables(self):
+        # "Read Tables": tabloları Listing'e yazar
+        lw = self.theSession.ListingWindow
+        lw.Open()
+        lw.WriteLine("=" * 60)
+        lw.WriteLine(f"TABLES ON THE DRAWING ({VERSION})")
+        lw.WriteLine("=" * 60)
+        tables = self.drawing_tables()
+        used = []
+
+        def place(t):
+            text = ""
+            if t["size"]:
+                text += f", {t['size'][0]:.2f} x {t['size'][1]:.2f}"
+            if t["origin"]:
+                text += f", at X {t['origin'][0]:.2f} Y {t['origin'][1]:.2f}"
+            return f"{len(t['cells'])} rows x {len(t['cells'][0]) if t['cells'] else 0} columns" + text
+
+        for name in READ_TABLES:
+            hits, how = self.find_table(tables, name)
+            if not hits:
+                lw.WriteLine(f"{name}: NOT FOUND")
+            for t in hits:
+                used.append(id(t))
+                lw.WriteLine(f"{name}: found by {how}, {place(t)}")
+                if t["error"]:
+                    lw.WriteLine(f"   WARNING: could not be read: {t['error']}")
+                for i, row in enumerate(t["cells"], 1):
+                    lw.WriteLine(f"   {i:>2}: " + " | ".join(row))
+            lw.WriteLine("")
+        others = [t for t in tables if id(t) not in used]
+        lw.WriteLine(f"Other tables: {len(others)}")
+        for t in others:
+            first = next((c for row in t["cells"] for c in row if c), "")
+            lw.WriteLine(f"   name: {', '.join(t['names']) or '(none)'}; first text: {first[:50] or '(empty)'}; " +
+                         (f"could not be read: {t['error']}" if t["error"] else place(t)))
+
     def read_sheet(self):
         # Açık sheet'in bilgisi; açık sheet yoksa None.
         # w, h: inç; size: "E" gibi ad (standart değilse None)
@@ -3688,7 +3795,7 @@ class Deep_test:
             names = [s.Name for s in sheets]
         except Exception:
             names = []
-        order = f" ({names.index(sheet.Name) + 1} of {len(names)})" if sheet.Name in names else ""
+        order = f" ({names.index(sheet.Name) + 1}/{len(names)})" if sheet.Name in names else ""
         return {"name": sheet.Name, "order": order, "w": w, "h": h, "size": size, "scale": scale}
 
     @staticmethod

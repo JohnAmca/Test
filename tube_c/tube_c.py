@@ -416,6 +416,8 @@
 #                     Resimde kullanılacak hücreler bu adresle ve başlığıyla seçilecek.
 #                   - Otomatik resimde tablo ve not görünümün hemen yanında (AUTO_NEAR):
 #                     sağında. Yan yana sığmazsa eskisi gibi sol üstte.
+# v1.48 2026-12-29  Tablo altı notun uzun satırları kullanıcının düzeltmesine göre ikiye
+#                   bölündü (kenara taşıyordu). Metin aynı, yalnız satır sonları değişti.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -434,7 +436,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.47"
+VERSION = "v1.48"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -465,14 +467,19 @@ TABLE_NOTE_DISTANCE = [
 TABLE_NOTE_PLANES = [
     "KOORDİNAT DÜZLEMİ TANIMLARI / Coordinate Plane Definitions :",
     "",
-    "1) {p1} KOORDİNAT DÜZLEMİ {first}, {a} VE {b} NOKTALARINDAN GEÇEN BİR DÜZLEMDİR.",
+    "1) {p1} KOORDİNAT DÜZLEMİ {first}, {a} VE {b} NOKTALARINDAN",
+    "GEÇEN BİR DÜZLEMDİR.",
     "Coordinate plane {p1} is a plane passing through points {first}, {a} and {b}.",
     "",
-    "2) {p2} KOORDİNAT DÜZLEMİ {first}-{line} DOĞRUSUNA DİK VE {first} NOKTASINDAN GEÇEN BİR DÜZLEMDİR.",
-    "Coordinate plane {p2} is a plane perpendicular to line {first}-{line} and passing through point {first}.",
+    "2) {p2} KOORDİNAT DÜZLEMİ {first}-{line} DOĞRUSUNA DİK VE {first}",
+    "NOKTASINDAN GEÇEN BİR DÜZLEMDİR.",
+    "Coordinate plane {p2} is a plane perpendicular to line {first}-{line} and passing",
+    "through point {first}.",
     "",
-    "3) {p3} KOORDİNAT DÜZLEMİ {p1} VE {p2} KOORDİNAT DÜZLEMLERİNE DİK VE {first} NOKTASINDAN GEÇEN BİR DÜZLEMDİR.",
-    "Coordinate plane {p3} is a plane perpendicular to planes {p1} and {p2} and passing through point {first}."]
+    "3) {p3} KOORDİNAT DÜZLEMİ {p1} VE {p2} KOORDİNAT DÜZLEMLERİNE",
+    "DİK VE {first} NOKTASINDAN GEÇEN BİR DÜZLEMDİR.",
+    "Coordinate plane {p3} is a plane perpendicular to planes {p1} and",
+    "{p2} and passing through point {first}."]
 
 # Tablo hücrelerinin sığdırma yöntemi (NX: Cell Settings > Fit Methods)
 # Journal'da kaydedilen: AutoSizeRow + AutoSizeText

@@ -410,6 +410,12 @@
 #                   - NX'te C1'in hangi uç olduğu yüzeye göre değişebilir. Çizgi atılınca
 #                     uçları ölçülür, ters geldiyse C1 ve C2 değiştirilip yeniden atılır.
 #                   - Ölçülemezse iki uçta uzun olan uzatma kullanılır (v1.45), UYARI.
+# v1.47 2026-12-29  - Bükümlere de merkez çizgisi (yay), uzatmasız. CENTERLINE_BENDS = False
+#                     yapılırsa atılmaz.
+#                   - Read Tables her dolu hücreyi adresiyle yazar: "R3C2 = ...".
+#                     Resimde kullanılacak hücreler bu adresle ve başlığıyla seçilecek.
+#                   - Otomatik resimde tablo ve not görünümün hemen yanında (AUTO_NEAR):
+#                     sağında. Yan yana sığmazsa eskisi gibi sol üstte.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -428,7 +434,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.46"
+VERSION = "v1.47"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -476,6 +482,7 @@ TABLE_FIT_METHODS = ["AutoSizeRow", "AutoSizeText"]
 # Otomatik resim (ikinci sekme) yerleşimi, mm
 AUTO_MARGIN = 35.0      # sheet kenarından boşluk (çerçeve payı netleşince değişecek)
 AUTO_GAP = 25.0         # tablo ile görünüm arası
+AUTO_NEAR = 10.0        # tablo, görünüm çerçevesinin bu kadar yanında durur
 AUTO_BORDER = 35.0      # borunun çevresinde P numaraları için boşluk (görünüm çerçevesi)
 POINT_LAYER = 61        # modeldeki P noktaları (TABLE_P1...); görünür
 DATUM_LAYER = 71        # datum plane/axis'ler; eklenen görünümde gizlenir
@@ -486,6 +493,7 @@ READ_TABLES = ("DATUM TABLE", "ANTET TABLE 1", "ANTET TABLE 2", "LAST LETTER TAB
 # 3D Centerline ayarları (kullanıcının NX'teki değerleri, mm)
 CENTERLINE = {"Gap": 1.5, "Size": 3.0}
 CENTERLINE_PAST = 10.0  # çizgi, uçtaki P noktasını bu kadar geçer (sheet üzerinde mm)
+CENTERLINE_BENDS = True   # bükümlere de merkez çizgisi
 CENTERLINE_COLOR, CENTERLINE_WIDTH = "Pale Brown", "Three"
 # Sheet dış ölçüleri, inç (genişlik, yükseklik)
 SHEET_SIZES = (("D", 34, 22), ("E", 44, 34), ("J1", 66, 34), ("J2", 88, 34), ("J3", 99, 34))
@@ -3782,7 +3790,9 @@ class Deep_test:
                 if t["error"]:
                     lw.WriteLine(f"   WARNING: could not be read: {t['error']}")
                 for i, row in enumerate(t["cells"], 1):
-                    lw.WriteLine(f"   {i:>2}: " + " | ".join(row))
+                    for j, text in enumerate(row, 1):
+                        if text:
+                            lw.WriteLine(f"   R{i}C{j} = {text}")
             lw.WriteLine("")
         others = [t for t in tables if id(t) not in used]
         lw.WriteLine(f"Other tables: {len(others)}")
@@ -3941,6 +3951,25 @@ class Deep_test:
         height = self.table_height(lw, self._last_tabnote, table_size[0]) + TABLE_NOTE_GAP + \
             1.8 * TABLE_NOTE_SIZE * len(lines)
         return width, height
+
+    def table_block_guess(self, rows, rules):
+        # Tablo oluşturulmadan önce tablo + not için ayrılan yer (mm); gerçeğinden biraz büyük
+        lines, _ = self.table_note_lines(rows, rules)
+        plain = [re.sub(r"<C[\d.]*>", "", t) for t in lines]
+        return (max([0.85 * TABLE_NOTE_SIZE * len(t) for t in plain] + [45.0 * 5]),
+                10.0 * (len(rows) + 3) + TABLE_NOTE_GAP + 1.8 * TABLE_NOTE_SIZE * len(lines))
+
+    @staticmethod
+    def place_side_by_side(w, h, block, size):
+        # Tablo görünümün sağında, üst kenarları hizalı. Görünüm sheet'in ortasında, yer yoksa sola kayar.
+        # Dönüş: (görünümün ortası, tablonun sol üst köşesi) veya None (yan yana sığmıyor)
+        m, half = AUTO_MARGIN, size[0] / 2
+        if size[0] + AUTO_NEAR + block[0] > w - 2 * m or max(size[1], block[1]) > h - 2 * m:
+            return None
+        need = half + AUTO_NEAR + block[0]                # görünümün ortasından tablonun dış kenarına
+        top = max(h / 2 + size[1] / 2, m + block[1])
+        x = min(w / 2, w - m - need)                      # gerekirse görünüm sola kayar
+        return (x, h / 2), (x + half + AUTO_NEAR, top)
 
     @staticmethod
     def view_place(w, h, block, size):
@@ -4381,6 +4410,19 @@ class Deep_test:
             found.append({"face": f, "ring": cs[0], "c": c, "n": n, "ends": (by_t[0][0], by_t[-1][0])})
         return found
 
+    def bend_faces(self, body):
+        # Tüpün büküm yüzeyleri (dış): silindir olmayan, iki ucunda dış çapta daire olanlar
+        # Dönüş: [(yüzey, uçtaki daire)]
+        faces = self.body_faces(body)
+        big = max((c[2] for _, cs in faces for c in cs), default=0.0)
+        found = []
+        for f, cs in faces:
+            rings = [c for c in cs if abs(c[2] - big) <= 0.02]
+            if f.SolidFaceType != NXOpen.Face.FaceType.Cylindrical and \
+                    any(self._dist(rings[0][0], c[0]) > 0.01 for c in rings[1:]):
+                found.append((f, rings[0]))
+        return found
+
     def straight_lines(self, pts):
         # Sıralı P noktalarından düz kısımlar; aynı doğrudaki ardışık noktalar birleşir (P1-P2-P3)
         lines = []
@@ -4534,7 +4576,15 @@ class Deep_test:
                 count += 1
             except Exception as ex:
                 errors.append(str(ex))
-        lines = [f"Centerlines       : {count} created, extended past the P points"] if count else []
+        bends = 0
+        for face, ring in self.bend_faces(body) if CENTERLINE_BENDS else []:
+            try:
+                self.add_centerline(view, face, ring, 0.0, 0.0)
+                bends += 1
+            except Exception as ex:
+                errors.append(f"bend: {ex}")
+        lines = [f"Centerlines       : {count} straight, extended past the P points; {bends} bend(s)"] \
+            if count or bends else []
         if same:
             lines.append(f"WARNING: {same} centerline(s) could not be checked, the longer extension was used at both ends")
         if missing:
@@ -4551,21 +4601,24 @@ class Deep_test:
         if before:
             lw.WriteLine("WARNING: The sheet already had views (" + ", ".join(before) +
                          "). The new view may overlap them.")
-        self._auto_origin = NXOpen.Point3d(AUTO_MARGIN, h - AUTO_MARGIN, 0.0)     # tablo: sol üst
+        center, size = self.tube_extents(rows, origin, axes, scale)
+        near = self.place_side_by_side(w, h, self.table_block_guess(rows, rules), size)
+        point, (left, top) = near or (None, (AUTO_MARGIN, h - AUTO_MARGIN))      # olmazsa tablo sol üstte
+        self._auto_origin = NXOpen.Point3d(left, top, 0.0)
         try:
             table_size = self.create_coordinate_table(lw, rows, rules)
         finally:
             self._auto_origin = None
         block = self.table_block(lw, rows, rules, table_size)
-        center, size = self.tube_extents(rows, origin, axes, scale)
-        point, fits = self.view_place(w, h, block, size)
-        if not fits:
-            lw.WriteLine(self.no_room_text(w, h, block, size, scale))
+        if near is None:
+            point, fits = self.view_place(w, h, block, size)
+            if not fits:
+                lw.WriteLine(self.no_room_text(w, h, block, size, scale))
         view = self.create_tube_view(lw, origin, axes, center, point, scale, max(w, h))
         self._view_lines = self.sheet_line() + [self.set_smooth_edges(view)]
         frame, arrows = self.widen_view_frame(lw, view, origin, center, size)
         x0, y0, x1, y1 = frame
-        blocked = [arrows, (AUTO_MARGIN, h - AUTO_MARGIN - block[1], AUTO_MARGIN + block[0], h - AUTO_MARGIN),
+        blocked = [arrows, (left, top - block[1], left + block[0], top),
                    (x0 - 1, y0, x0 + 1, y1), (x1 - 1, y0, x1 + 1, y1), (x0, y0 - 1, x1, y0 + 1), (x0, y1 - 1, x1, y1 + 1)]
         tube = self.tube_band(view, rows, scale)
         self.place_point_notes(lw, rows, view, lambda points, texts: self.clear_labels(

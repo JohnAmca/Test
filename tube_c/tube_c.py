@@ -403,9 +403,13 @@
 #                     CENTERLINE_PAST kadar geçecek şekilde hesaplanır; komşu çizgiler
 #                     P noktalarında kesişir. Düz fittingin ekseni de bu çizginin içinde.
 #                   - Dirsek ağzı gibi başka eksenlere ayrı çizgi. Cıvata delikleri hariç.
-#                   - Şimdilik iki uçta aynı uzatma kullanılıyor (uzun olanı).
 #                   - Çizgi ayarları kullanıcının NX journal'ından (CENTERLINE).
 #                   - Atılamazsa resim yine oluşur, Listing'de UYARI.
+# v1.46 2026-12-29  Merkez çizgisinin iki ucu ayrı uzatılıyor (Set Extension Individually):
+#                   her uç kendi P noktasını CENTERLINE_PAST kadar geçer.
+#                   - NX'te C1'in hangi uç olduğu yüzeye göre değişebilir. Çizgi atılınca
+#                     uçları ölçülür, ters geldiyse C1 ve C2 değiştirilip yeniden atılır.
+#                   - Ölçülemezse iki uçta uzun olan uzatma kullanılır (v1.45), UYARI.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -424,7 +428,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.45"
+VERSION = "v1.46"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -4390,7 +4394,7 @@ class Deep_test:
         return lines
 
     def centerline_items(self, body, fittings, rows, axes, scale):
-        # Dönüş: [(yüzey, daire, uzatma mm)], çizgisi olmayan düz kısım sayısı
+        # Dönüş: [(silindir, [ends[0] ve ends[1] tarafındaki uzatma, mm])], çizgisi olmayan düz kısım sayısı
         pts = [self._v(r["abs"]) for r in rows]
         k = scale[0] / scale[1]
         flat = lambda a, b: k * math.hypot(*(self._dot(self._sub(a, b), ax) for ax in axes[:2]))   # görünümde uzunluk
@@ -4402,7 +4406,7 @@ class Deep_test:
             lo, hi = sorted((a, b), key=lambda q: self._dot(q, n))
             need = [flat(lo, e0) if self._dot(lo, n) < self._dot(e0, n) else 0.0,
                     flat(hi, e1) if self._dot(hi, n) > self._dot(e1, n) else 0.0]
-            return cyl["face"], cyl["ring"], round(max(need) + CENTERLINE_PAST, 2)
+            return cyl, [round(d + CENTERLINE_PAST, 2) for d in need]
 
         items, used, missing = [], [], 0
         ends = [self._v(r["abs"]) for r in rows if r.get("kind") == "fit"]
@@ -4437,7 +4441,8 @@ class Deep_test:
             items += [item(c, q, q) for c, q in best]
         return items, missing
 
-    def add_centerline(self, view, face, ring, extension):
+    def add_centerline(self, view, face, ring, c1, c2):
+        # c1, c2: iki uçtaki uzatma. Dönüş: atılan çizgi
         # Yüzey üzerindeki nokta: uçtaki dairenin çevresinden
         mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "3D Centerline")
         builder = self.workPart.Annotations.Centerlines.CreateCenterline3dBuilder(NXOpen.Annotations.Centerline3d.Null)
@@ -4450,13 +4455,18 @@ class Deep_test:
                                                  CENTERLINE_WIDTH)
             except Exception as ex:
                 self.log(f"[centerline] color or width could not be set, the NX default is used: {ex}")
-            builder.Settings.Extension = extension
+            builder.Settings.Extension = max(c1, c2)
             c, n, r = ring
             side = min(((1, 0, 0), (0, 1, 0), (0, 0, 1)), key=lambda a: abs(self._dot(a, n)))
             u = self._unit(self._sub(side, self._mul(n, self._dot(side, n))))
             builder.Face.Add(face, view, NXOpen.Point3d(*self._add(c, self._mul(u, r))))
-            builder.Commit()
+            if c1 != c2:
+                builder.Settings.IndividualDistance = True
+                builder.AddExtension(1, max(c1, c2))
+                builder.SetIndividualExtensions(1, c1, c2)
+            line = builder.Commit()
             builder.Destroy()
+            return line
         except Exception:
             try:
                 builder.Destroy()
@@ -4465,20 +4475,68 @@ class Deep_test:
             self.theSession.UndoToMark(mark, None)
             raise
 
+    def centerline_state(self, view, line, ends, want):
+        # Atılan çizgiyi ölçer: "ok", "swapped" (uzatmalar ters uçta) veya None (ölçülemedi)
+        # ends: silindirin iki ucu (model); want: bu uçlardaki uzatma, sheet üzerinde mm
+        try:
+            parts = self.workPart.Annotations.CreateComponentData(line).GetLineComponents()
+            pts = [(q.X, q.Y) for part in parts for q in (part.StartPoint, part.EndPoint)]
+            e0, e1 = [self.model_to_drawing(view, NXOpen.Point3d(*e)) for e in ends]
+            d = (e1.X - e0.X, e1.Y - e0.Y)
+            face = math.hypot(*d)
+            d = (d[0] / face, d[1] / face)
+        except Exception as ex:
+            self.log(f"[centerline] the line could not be measured: {ex}")
+            return None
+        for k in (1.0, 25.4, 1 / 25.4):                  # noktalar mm veya inç gelebilir
+            t = [(x * k - e0.X) * d[0] + (y * k - e0.Y) * d[1] for x, y in pts]
+            got = (-min(t), max(t) - face)               # ölçülen uzatmalar
+            for state, w in (("ok", want), ("swapped", want[::-1])):
+                if all(abs(g - x) <= 1.0 for g, x in zip(got, w)):
+                    return state
+        t = [(x - e0.X) * d[0] + (y - e0.Y) * d[1] for x, y in pts]
+        self.log(f"[centerline] measured extensions {-min(t):.2f} / {max(t) - face:.2f}, "
+                 f"expected {want[0]:.2f} / {want[1]:.2f}")
+        return None
+
+    def place_centerline(self, view, cyl, want):
+        # Dönüş: True = iki uç ayrı ayrı doğru, False = iki uçta aynı uzatma kullanıldı
+        if abs(want[0] - want[1]) < 0.5:
+            self.add_centerline(view, cyl["face"], cyl["ring"], max(want), max(want))
+            return True
+        first = want[::-1] if self.__dict__.get("_centerline_swap") else want     # bir öncekinde doğru çıkan sıra
+        try:
+            for c1, c2 in (first, first[::-1]):
+                mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Centerline Check")
+                line = self.add_centerline(view, cyl["face"], cyl["ring"], c1, c2)
+                state = self.centerline_state(view, line, cyl["ends"], want)
+                if state == "ok":
+                    self._centerline_swap = [c1, c2] != list(want)
+                    return True
+                self.theSession.UndoToMark(mark, None)
+                if state is None:
+                    break
+        except Exception as ex:
+            self.log(f"[centerline] individual extensions failed: {ex}")
+        self.add_centerline(view, cyl["face"], cyl["ring"], max(want), max(want))
+        return False
+
     def add_centerlines(self, view, rows, axes, scale):
         # Tüp ve fitting eksenlerine 3D Centerline. Dönüş: Listing satırları
         body = self.selected_tube_body()
         if body is None:
             return ["Centerlines       : not created, a tube body (Phase 3) is needed"]
         items, missing = self.centerline_items(body, self.selected_fittings(), rows, axes, scale)
-        count, errors = 0, []
-        for face, ring, extension in items:
+        count, same, errors = 0, 0, []
+        for cyl, want in items:
             try:
-                self.add_centerline(view, face, ring, extension)
+                same += not self.place_centerline(view, cyl, want)
                 count += 1
             except Exception as ex:
                 errors.append(str(ex))
         lines = [f"Centerlines       : {count} created, extended past the P points"] if count else []
+        if same:
+            lines.append(f"WARNING: {same} centerline(s) could not be checked, the longer extension was used at both ends")
         if missing:
             lines.append(f"WARNING: {missing} straight section(s) without a cylindrical tube face, no centerline there")
         if errors:

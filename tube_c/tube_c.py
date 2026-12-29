@@ -418,6 +418,14 @@
 #                     sağında. Yan yana sığmazsa eskisi gibi sol üstte.
 # v1.48 2026-12-29  Tablo altı notun uzun satırları kullanıcının düzeltmesine göre ikiye
 #                   bölündü (kenara taşıyordu). Metin aynı, yalnız satır sonları değişti.
+# v1.49 2026-12-29  Tüpe dik/açılı ağızlı fittingler (kullanıcının çizimi: üstü kapalı, yandan
+#                   iki ağız) için port bulma genişledi:
+#                   - Tüpe paralel olmayan ağızda alt sınır tüp iç çapının 0,6'sı yerine
+#                     0,3'ü (SIDE_RATIO). Tüpe paralel deliklerde 0,6 aynen kaldı.
+#                   - Ucu düz halka olmayan ağız (konik, yuvarlak, pahlı) en dıştaki
+#                     daireden bulunur, UYARI yazılır.
+#                   - Kendi halka yüzü olan ağız, yanındaki daha büyük ağız yüzünden elenmez.
+#                   - Port sayılmayan eksenler sebebiyle Listing'e yazılır.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -436,7 +444,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.48"
+VERSION = "v1.49"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -2841,11 +2849,13 @@ class Deep_test:
     # v1.31 — Fitting gövdesinden port bulma
     #   Yalnızca kenarlar okunur: daire kenarların merkezi, ekseni, yarıçapı.
     #   1) Tüp ucuyla aynı eksendeki daireler → fittingin bağlı olduğu uç
-    #   2) Her akış ekseninde en dıştaki DÜZ yüz → port
+    #   2) Her akış ekseninde en dıştaki DÜZ yüz → port. Düz yüz yoksa en dıştaki daire
+    #      (konik/yuvarlak ağız), yeter ki yanında ikinci bir daire olsun ve yüz dolu olmasın
     # ==================================================================
     AXIS_TOL = 0.5         # mm: iki eksen aynı mı
     WELD_GAP = 1.0         # mm: fitting yüzü ile tüp ucu arasında izin verilen boşluk
-    BORE_RATIO = 0.6       # tüp iç çapının bu oranından küçük delikler port sayılmaz
+    BORE_RATIO = 0.6       # tüp iç çapının bu oranından küçük delikler port sayılmaz (tüpe paralel)
+    SIDE_RATIO = 0.3       # aynı sınır, tüpe paralel olmayan ağızlar için
 
     def selected_fittings(self):
         blk = getattr(self, "fittingBodies", None)
@@ -2963,18 +2973,37 @@ class Deep_test:
                 if got is None:
                     continue
                 c, n, r, sweep = got
-                flat = any(f.SolidFaceType == planar and self.is_ring_face(f, c, r, comp) for f in e.GetFaces())
+                flats = [f for f in e.GetFaces() if f.SolidFaceType == planar]
+                rings = [self.is_ring_face(f, c, r, comp) for f in flats]
+                own = any(self.own_ring(f, c, r, comp) for f in flats)
+                flat, solid = any(rings), not all(rings)       # solid: dolu yüz (kapalı uç, kör delik dibi)
                 same = next((a for a in arcs if self._dist(a["c"], c) <= 0.01 and abs(a["r"] - r) <= 0.01
                              and abs(self._dot(a["n"], n)) > 0.9999), None)
                 if same:                                  # iki yarım daire = bir daire
                     same["sweep"] += sweep
                     same["flat"] = same["flat"] or flat
+                    same["solid"] = same["solid"] or solid
+                    same["own"] = same["own"] or own
                 else:
-                    arcs.append({"c": c, "n": n, "r": r, "sweep": sweep, "flat": flat})
+                    arcs.append({"c": c, "n": n, "r": r, "sweep": sweep, "flat": flat, "solid": solid, "own": own})
             except Exception as ex:
                 failed += 1
                 reason = reason or str(ex)
         return [a for a in arcs if a["sweep"] > 350], verts, failed, reason
+
+    def own_ring(self, face, center, r, comp=None):
+        # Yüz yalnız aynı merkezli iki veya daha çok daireyle mi sınırlı? (boru ağzı gibi;
+        # flanştaki cıvata deliğinin yüzünde başka kenarlar da vardır)
+        radii = {round(r, 2)}
+        for e in face.GetEdges():
+            try:
+                got = self.edge_circle(e, comp)
+            except Exception:
+                return False
+            if got is None or self._dist(got[0], center) > 0.01:
+                return False
+            radii.add(round(got[2], 2))
+        return len(radii) > 1
 
     def fitting_data(self, body):
         # read_fitting sonucu; aynı fitting bir kez okunur
@@ -3008,25 +3037,62 @@ class Deep_test:
                 ax = {"p": c["c"], "d": c["n"], "list": []}
                 axes.append(ax)
             ax["list"].append(c)
-        ports = []
-        for ax in axes:
-            main = out is not None and abs(self._dot(ax["d"], out)) > 0.9998 and off(ax["p"], base, out) <= self.AXIS_TOL
+        ports, skipped, rounded = [], [], []
+        mm = lambda v: f"{v:.2f}".replace(".", ",")
+        middle = self._mul([sum(c["c"][i] for c in circles) for i in range(3)], 1.0 / len(circles))
+        def outward(q, d):
+            # d yönü ağızda fittingden dışarı mı bakıyor? Tüp eksenine (yoksa fittingin ortasına) göre
+            w = self._sub(q, middle if out is None else base)
+            if out is not None:
+                w = self._sub(w, self._mul(out, self._dot(w, out)))
+            return self._dot(w, d) > 0.1
+        # Tüp ekseni en son: düz yüzü yoksa ancak başka ağız bulunmadıysa kullanılır (dirsek gövdesi)
+        is_main = lambda ax: out is not None and abs(self._dot(ax["d"], out)) > 0.9998 and off(ax["p"], base, out) <= self.AXIS_TOL
+        for ax in sorted(axes, key=is_main):
+            along = out is not None and abs(self._dot(ax["d"], out)) > 0.9998
+            main = along and off(ax["p"], base, out) <= self.AXIS_TOL
             small, big = min(c["r"] for c in ax["list"]), max(c["r"] for c in ax["list"])
-            if not main and small < self.BORE_RATIO * bore:
-                continue                                  # cıvata deliği vb.
+            what = f"{'tube axis' if main else 'hole' if along else 'side opening'} D{mm(2 * small)}"
+            ratio = self.BORE_RATIO if along or out is None else self.SIDE_RATIO
+            if not main and small < ratio * bore:
+                if not along:                             # tüpe paralel küçük delikler cıvata deliğidir, yazma
+                    skipped.append(f"{what}: smaller than {ratio:g} x tube bore D{mm(2 * bore)}")
+                continue
+            why, before = "", len(ports)
             for d in ((out,) if main else (ax["d"], self._mul(ax["d"], -1))):
                 u = lambda p: self._dot(self._sub(p, ax["p"]), d)
+                ahead = lambda q: any(u(v) > u(q["c"]) + 0.05 and off(v, ax["p"], d) <= 1.05 * big for v in verts)
+                weld = lambda q: self._dot(self._sub(q["c"], base), d) <= 0.5 if main else \
+                    self._dist(q["c"], base) <= max(bore, 0.5)
                 flats = [c for c in ax["list"] if c["flat"]]
-                if not flats:
-                    continue
-                top = max(flats, key=lambda c: u(c["c"]))
-                if self._dot(self._sub(top["c"], base), d) <= 0.5 if main else self._dist(top["c"], base) <= max(bore, 0.5):
-                    continue                              # kaynak yüzü: tüpün ucu, port değil
-                if any(u(v) > u(top["c"]) + 0.05 and off(v, ax["p"], d) <= 1.05 * big for v in verts):
-                    continue                              # önünde malzeme var: kör delik dibi
-                ports.append({"p": top["c"], "d": d, "r": small})
+                top = max(flats, key=lambda c: u(c["c"])) if flats else None
+                if top is not None and weld(top) and main and len(flats) == len(ax["list"]):
+                    continue                              # yalnız kaynak yüzü var
+                if top is None or weld(top) or ahead(top):
+                    # Düz uç yüzü yok veya önünde malzeme var: konik/yuvarlak ağız olabilir
+                    rim = max(ax["list"], key=lambda c: (u(c["c"]), -c["r"]))
+                    level = [c for c in ax["list"] if u(rim["c"]) - u(c["c"]) <= big]
+                    if weld(rim) or (ports if main else not outward(rim["c"], d)):
+                        continue                          # kaynak yüzü veya ağzın içeri bakan ucu
+                    if any(c["solid"] for c in level) or ahead(rim) or \
+                            max(c["r"] for c in level) < 1.03 * min(c["r"] for c in level):
+                        why = "closed end or blind hole"
+                        continue
+                    if top is not None and u(rim["c"]) - u(top["c"]) <= 0.05:
+                        continue
+                    top = rim
+                    rounded.append(what)
+                if not along and small < self.BORE_RATIO * bore and not outward(top["c"], d):
+                    continue                              # flanş deliğinin tüpe bakan arka yüzü
+                ports.append({"p": top["c"], "d": d, "r": small, "what": what, "own": top["own"]})
+            if len(ports) == before and why:
+                skipped.append(f"{what}: {why}")
         # Aynı yöne bakan çok daha küçük delikler port değildir (flanştaki cıvata delikleri)
-        ports = [q for q in ports if not any(self._dot(q["d"], w["d"]) > 0.9998 and w["r"] > 1.25 * q["r"] for w in ports)]
+        keep = [q for q in ports if q["own"] or not any(self._dot(q["d"], w["d"]) > 0.9998 and w["r"] > 1.25 * q["r"] for w in ports)]
+        skipped += [f"{q['what']}: smaller than another opening in the same direction" for q in ports
+                    if q not in keep and not (out is not None and abs(self._dot(q["d"], out)) > 0.9998)]
+        ports = keep
+        self._port_notes = (skipped, [w for w in rounded if any(q["what"] == w for q in ports)])
         return side, gap, [q["p"] for q in ports]
 
     def ports_of_fittings(self, chain, picked):
@@ -3061,8 +3127,11 @@ class Deep_test:
             elif gap > self.WELD_GAP:
                 notes.append(f"WARNING: {name} does not touch the tube end (gap " +
                              f"{gap:.2f}".replace(".", ",") + " mm). Check the fitting selection.")
+            skipped, rounded = self._port_notes
             if not pts:
                 notes.append(f"WARNING: {name}: no port found. Select its point by hand.")
+            for w in dict.fromkeys(rounded):
+                notes.append(f"WARNING: {name}: {w} has no flat end face, the outermost circle was used. Check the point.")
             for j, p in enumerate(sorted(pts, key=lambda q: tuple(round(v, 3) for v in q)), 1):
                 port = FittingPort(p, f"port:{body.Tag}:{j}", body, side)
                 same = any(self._dist(self._v(o.Coordinates), p) <= 0.05 for o in list(picked) + found)
@@ -3071,6 +3140,7 @@ class Deep_test:
             if data[2]:
                 notes.append(f"WARNING: {name}: {data[2]} edges could not be read ({data[3]}). Check its points.")
             report.append(f"{name}: {len(pts)} port(s) found from the body")
+            report += [f"   Not used as a port: {t}" for t in list(dict.fromkeys(skipped))[:6]]
         return found, report, notes
 
     # ---- v1.26 tüp ucu kontrolü ve tüp bilgileri ----
@@ -4234,7 +4304,8 @@ class Deep_test:
                 continue
             side, gap, pts = self.ports_of_fitting(chain, data, bore)
             if not pts:
-                reasons[side or near].append(f"{part_name}: no port found")
+                reasons[side or near].append(f"{part_name}: no port found" +
+                                             (f" ({'; '.join(self._port_notes[0][:3])})" if self._port_notes[0] else ""))
             elif gap is None:
                 reasons[near].append(f"{part_name}: not on the axis of the tube end")
             elif gap <= self.WELD_GAP:

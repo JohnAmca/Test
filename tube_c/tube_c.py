@@ -435,6 +435,10 @@
 #                   - Dallanma (T), kapalı hat veya bağlı olmayan tüp varsa durur, yazar.
 #                   - TUBE INFO ve merkez çizgileri her tüp için ayrı. Excel düğmesi (ilk
 #                     sekme) şimdilik yalnız seçili tek tüp için.
+# v1.51 2026-12-30  Kullanıcı Absolute CSYS veya WCS seçtiyse ve P1 onun orijininde değilse
+#                   Apply'da sorulur: "Use the selected CSYS?" Yes: tablo ona göre, No:
+#                   otomatik. Eskiden sessizce otomatiğe dönülüyordu (yalnız sağ tıkla
+#                   zorlanabiliyordu, ikinci sekmede yolu yoktu). Hiç dokunulmadıysa sorulmaz.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -453,7 +457,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.50"
+VERSION = "v1.51"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -715,8 +719,11 @@ class Deep_test:
             origin, orientation = self.get_csys()      # seçilmediyse (None, None): otomatik hesaplanır
             weld = bool((self.__dict__.get("_found") or {}).get("line"))
             if curves:
-                rows, report = self.build_weld_rows(origin, orientation) if weld else \
-                    self.build_rows_from_curves(curves, origin, orientation, self.get_ordered_points())
+                build = lambda o, m: self.build_weld_rows(o, m) if weld else \
+                    self.build_rows_from_curves(curves, o, m, self.get_ordered_points())
+                rows, report = build(origin, orientation)
+                if self.__dict__.get("_csys_ignored") == "P1" and self.ask_selected_csys():
+                    rows, report = build(*self.get_csys())
                 if self._csys_missing:
                     raise Exception(self.csys_help())
                 if phase == "Phase 3" and not weld:
@@ -875,6 +882,18 @@ class Deep_test:
             return None, None
         self._csys_unsure = key in self.default_csys_keys() and not by_user
         return cs.Origin, cs.Orientation
+
+    def ask_selected_csys(self):
+        # Seçili Absolute CSYS/WCS'nin orijini P1'de değil: bilerek mi seçildi? Evetse True
+        yes = self.theUI.NXMessageBox.Show(
+            "Tube Drawing", NXOpen.NXMessageBox.DialogType.Question,
+            "The selected CSYS is the absolute CSYS or the WCS, and P1 is not at its origin.\n\n"
+            "Use the selected CSYS for the table?\n"
+            "Yes: coordinates are given in the selected CSYS.\n"
+            "No: the CSYS is calculated automatically (origin P1, X along the tube).") == 1
+        self._csys_confirmed = self.csys_key(self.block_csys()) if yes else None
+        self.csys_auto = not yes                         # aynı seçim için bir daha sorma
+        return yes
 
     def csys_fits(self, origin, starts):
         # Absolute CSYS / WCS seçilmişse sadece P1 onun orijinindeyse kullanılır (starts: P1 adayları)

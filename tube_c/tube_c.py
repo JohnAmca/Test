@@ -439,6 +439,9 @@
 #                   Apply'da sorulur: "Use the selected CSYS?" Yes: tablo ona göre, No:
 #                   otomatik. Eskiden sessizce otomatiğe dönülüyordu (yalnız sağ tıkla
 #                   zorlanabiliyordu, ikinci sekmede yolu yoktu). Hiç dokunulmadıysa sorulmaz.
+# v1.52 2026-12-30  Kaynaklı takımda ara fittingin (T vb.) açıktaki ağızları da tabloya girer:
+#                   iki kaynak ucunun arasına, kendi P numarasıyla. Ağız eksenine merkez
+#                   çizgisi atılır. Bulunamayan ağzın sebebi Listing'e yazılır.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -457,7 +460,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.51"
+VERSION = "v1.52"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -4468,10 +4471,22 @@ class Deep_test:
                 od, inner, _ = self.tube_diameters(t["chain"], t["cand"])
                 ports = self.ports_of_fitting(t["chain"], self.fitting_data(t["joint_body"]),
                                               (inner or 0.8 * (od or 25.0)) / 2)[2]
-                near = line[i + 1]["chain"][0]["p0"]
-                n = sum(1 for q in ports if self._dist(q, near) > max(self.WELD_GAP, (od or 25.0) / 2))
-                if n:
-                    extra.append(f"WARNING: {t['joint']}: {n} more opening(s) of this fitting are not in the table.")
+                skipped, rounded = self._port_notes
+                a, n = t["chain"][-1]["p1"], t["chain"][-1]["t1"]
+                b, m = line[i + 1]["chain"][0]["p0"], line[i + 1]["chain"][0]["t0"]
+                k = 0
+                for q in sorted(ports, key=lambda q: self._dist(q, a)):
+                    if self._dist(q, b) <= max(self.WELD_GAP, (od or 25.0) / 2):
+                        continue                         # sonraki tüpün kaynak yüzü
+                    k += 1
+                    items.append({"p": tuple(q), "r": None, "kind": "fit", "default": None, "tube": i, "joint": True,
+                                  "port": max(0.01, min(self.axis_offset(q, a, n), self.axis_offset(q, b, m))),
+                                  "obj": FittingPort(q, f"port:{t['joint_body'].Tag}:j{k}", t["joint_body"], None)})
+                extra += [f"WARNING: {t['joint']}: {w} has no flat end face, the outermost circle was used. Check the point."
+                          for w in dict.fromkeys(rounded)]
+                if not k:
+                    extra += [f"{t['joint']}: not used as a port: {w}" for w in list(dict.fromkeys(skipped))[:6]
+                              if not w.startswith("tube axis")]
         # P1: seçili CSYS'nin orijinine yakın uç, yoksa ilk düz kısmı uzun olan uç
         lead = lambda seq: seq[:next(k for k, q in enumerate(seq) if q["kind"] == "uc") + 1]
         starts = [q["p"] for seq in (lead(items), lead(items[::-1])) for q in (seq[:-1] or seq)]
@@ -4496,7 +4511,7 @@ class Deep_test:
                 t["chain"] = [self._flip(g) for g in reversed(t["chain"])]
                 t["joint"], t["joint_body"] = joints[i]
             for q in items:
-                q["tube"] = len(line) - 1 - q["tube"]
+                q["tube"] = len(line) - 1 - q["tube"] - (1 if q.get("joint") else 0)
             outer.reverse()
             self._found["outer"], self._found["tube"] = outer, line[0]["tube"]
         head = lead(items)[:-1]
@@ -4514,14 +4529,16 @@ class Deep_test:
             rows.append({"abs": abs_pt, "local": (self.norm(loc.X), self.norm(loc.Y), self.norm(loc.Z)),
                          "radius": q["r"], "obj": q.get("obj"), "kind": q["kind"], "default": q["default"],
                          "port": q.get("port"), "seg": q.get("seg"), "side": q.get("side"), "away": q.get("away"),
-                         "manual": None, "tube": q["tube"]})
+                         "manual": None, "tube": q["tube"], "joint": q.get("joint", False)})
         report = [f"Welded assembly: {len(line)} tubes in one line -> {len(rows)} points"]
         infos = []
         for i, t in enumerate(line):
-            mine = [k for k, r in enumerate(rows, 1) if r["tube"] == i]
+            mine = [k for k, r in enumerate(rows, 1) if r["tube"] == i and not r["joint"]]
+            mouths = [f"P{k}" for k, r in enumerate(rows, 1) if r["tube"] == i and r["joint"]]
             text = f"   Tube {i + 1}: {t['name']}, P{mine[0]}-P{mine[-1]}"
             if i < len(line) - 1:
                 text += f"; then {'fitting ' + t['joint'] if t['joint'] else 'welded directly to the next tube'}"
+                text += f" (opening {', '.join(mouths)})" if mouths else ""
             report.append(text)
             notes += [n for n in (t["cand"].get("note"), self.check_tube_ends(t["chain"], rows, t["cand"])) if n]
             info = self.tube_info(self.tube_rows(rows, i, t["chain"]), t["chain"], t["cand"])
@@ -4749,7 +4766,7 @@ class Deep_test:
 
     def centerline_items(self, body, fittings, rows, axes, scale):
         # Dönüş: [(silindir, [ends[0] ve ends[1] tarafındaki uzatma, mm])], çizgisi olmayan düz kısım sayısı
-        pts = [self._v(r["abs"]) for r in rows]
+        pts = [self._v(r["abs"]) for r in rows if not r.get("joint")]      # ara fitting ağzı hattın dışında
         k = scale[0] / scale[1]
         flat = lambda a, b: k * math.hypot(*(self._dot(self._sub(a, b), ax) for ax in axes[:2]))   # görünümde uzunluk
         length = lambda cyl: self._dist(*cyl["ends"])
@@ -4885,6 +4902,7 @@ class Deep_test:
             outer, items, missing, tubes = self._found["outer"], [], 0, [t["tube"] for t in line]
             for i, t in enumerate(line):
                 fits = [b for b, here in ((outer[0], i == 0), (outer[1], i == len(line) - 1)) if b is not None and here]
+                fits += [t["joint_body"]] if t["joint_body"] is not None else []
                 got, miss = self.centerline_items(t["tube"], fits, self.tube_rows(rows, i, t["chain"]), axes, scale)
                 items, missing = items + got, missing + miss
         else:

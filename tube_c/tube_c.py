@@ -469,6 +469,10 @@
 #                   - "Tube Body" çoklu seçim oldu (DLX). Birden fazla boru yalnız ikinci sekmede.
 # v1.58 2026-12-30  Dallı hatta tablo altı not ve Listing, en kısa mesafeyi P1'den her dalın son
 #                   noktasına ayrı ayrı yazar (line_ends).
+# v1.59 2026-12-30  "P1 at the Other End" kaldırıldı, yerine "Next CSYS" düğmesi (DLX: nextCsys, csysOption).
+#                   Olası koordinat düzlemleri modelde numaralı geçici oklarla gösterilir: her serbest uç
+#                   için iki tane (Y ve Z ters). Her basışta sıradaki seçilir, Apply seçili olanı kullanır.
+#                   Düğmeye basılmazsa düzlemi eskisi gibi program seçer.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -488,7 +492,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.58"
+VERSION = "v1.59"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -676,7 +680,8 @@ class Deep_test:
             self.sheetSize = self.find_optional("sheetSize")
             self.sheetScale = self.find_optional("sheetScale")
             self.readTables = self.find_optional("readTables")     # v1.44: tablo okuma düğmesi
-            self.otherEnd = self.find_optional("otherEnd")         # v1.56: P1 karşı uçta
+            self.nextCsys = self.find_optional("nextCsys")         # v1.59: olası düzlemler
+            self.csysOption = self.find_optional("csysOption")
             self.excelButton = self.find_optional("excelButton")   # v1.17: anında Excel'de aç
             # Sıra düğmeleri (DLX'te varsa)
             self.btnUp = self.find_optional("btnUp")
@@ -698,8 +703,7 @@ class Deep_test:
             # bir önceki çalıştırmanın değerini initialize_cb'den SONRA geri yüklüyor
             if self.string0 is not None:
                 self.string0.Value = VERSION
-            if getattr(self, "otherEnd", None) is not None:
-                self.otherEnd.Value = False      # önceki parçadan açık kalmasın
+            self.clear_options()
             # Tree List ancak dialog göründükten sonra düzenlenebilir
             self.setup_point_list()
             self.refresh_point_list()
@@ -750,7 +754,10 @@ class Deep_test:
         self._laps = []
         self.lap()
         self._steps, self._step = (self.STEPS_AUTO if auto else self.STEPS_MANUAL), None
-        self._other_end = bool(auto and self.toggle_value(getattr(self, "otherEnd", None), False))
+        option = self.chosen_option() if auto else None
+        self._choice = option
+        if auto:
+            self.erase_marks()
         self.say("searching the tube and fittings" if auto else "reading the tube")
         try:
             if not auto and len(self.selected_tubes()) > 1:
@@ -772,6 +779,9 @@ class Deep_test:
                     rows, report = build(*self.get_csys())
                 if self._csys_missing:
                     raise Exception(self.csys_help())
+                if option and not self.same_csys(option["csys"], self._auto_csys):
+                    self.clear_options()
+                    raise Exception("The tube changed after 'Next CSYS'. Click 'Next CSYS' again and select the CSYS.")
                 if phase == "Phase 3" and not weld:
                     report[0] = report[0].replace("Phase 2 (path)", "Phase 3 (tube body)")
                     if self._faz3_unit_note:
@@ -780,7 +790,10 @@ class Deep_test:
                         report.insert(1, "WARNING: Both a tube body and path curves are selected. The body (Phase 3) "
                                          "was used, the selected path curves were IGNORED. If they belong to "
                                          "different tubes, clear one of the selections.")
-                return self.create_outputs(rows, found + report, auto)
+                errorCode = self.create_outputs(rows, found + report, auto)
+                if auto and not errorCode:
+                    self.clear_options()
+                return errorCode
 
             selected_points = self.get_ordered_points()
             if not selected_points:
@@ -794,7 +807,7 @@ class Deep_test:
             self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
         finally:
             self._steps = None
-            self._other_end = False
+            self._choice = None
             self._found = None
             self.show_sheet_info()
 
@@ -816,6 +829,14 @@ class Deep_test:
             if rt is not None and block == rt:
                 self.list_tables()
                 return 0
+            nc = getattr(self, "nextCsys", None)
+            if nc is not None and block == nc:
+                self.next_csys()
+                return 0
+            if block is not None and any(block == b for b in (
+                    getattr(self, "tubeBody", None), getattr(self, "fittingBodies", None), self.coord_system0,
+                    self.pathCurves, self.PointSelection) if b is not None):
+                self.clear_options()             # seçim değişti: gösterilen düzlemler geçersiz
             # Not: blokları == ile karşılaştır (NX her çağrıda farklı nesne verebilir)
             buttons = [(self.btnUp, self.MENU_UP), (self.btnDown, self.MENU_DOWN),
                        (self.btnStart, self.MENU_START), (self.btnRemove, self.MENU_REMOVE),
@@ -1188,9 +1209,9 @@ class Deep_test:
         except Exception:
             return self.workPart.DrawingSheets.CurrentDrawingSheet is not None
 
-    def mark_pen(self):
+    def mark_pen(self, body=None):
         # Geçici çizgi çizen araç. Dönüş: (pen(noktalar, renk), model → ekran, sheet mi)
-        objs = [self.selected_tube_body()] + list(self.selected_path_curves()) + list(self.get_ordered_points())
+        objs = [body, self.selected_tube_body()] + list(self.selected_path_curves()) + list(self.get_ordered_points())
         props = self.ufs.Obj.AskDisplayProperties(next(o.Tag for o in objs if o is not None))
         work_view = self.uf_enum("Disp", "ViewType", "useworkview", "ufdispuseworkview")
         on_sheet = self.on_drawing()
@@ -1236,13 +1257,14 @@ class Deep_test:
                     "Y": (((0, 1), (0.5, 0.5), (1, 1)), ((0.5, 0.5), (0.5, 0))),
                     "Z": (((0, 1), (1, 1), (0, 0), (1, 0)),)}
 
-    def draw_axes(self):
+    def draw_axes(self, cs=None, body=None, frame=None):
         # Otomatik CSYS'yi P1'de geçici X, Y, Z çizgileriyle gösterir (part'a bir şey eklenmez)
-        cs = getattr(self, "_auto_csys", None)
+        # frame: harflerin sağ ve yukarı yönü (ekran); verilmezse CSYS'nin kendi eksenleri
+        cs = cs or getattr(self, "_auto_csys", None)
         if not cs:
             return
         try:
-            pen, to_screen, on_sheet = self.mark_pen()
+            pen, to_screen, on_sheet = self.mark_pen(body)
             axes = dict(cs["axes"])
             o = to_screen(cs["p"])
             v = {n: self._sub(to_screen(self._add(cs["p"], self._mul(d, 100.0))), o) for n, d in axes.items()}
@@ -1261,11 +1283,160 @@ class Deep_test:
                     c = self._add(tip, self._mul(self._unit(w), h))
                 right = (1.0, 0.0, 0.0) if on_sheet else axes["X"]
                 up = (0.0, 1.0, 0.0) if on_sheet else axes["Z" if n == "Z" else "Y"]
+                if frame and not on_sheet:
+                    right, up = frame
                 for stroke in self.AXIS_LETTERS[n]:
                     pen([self._add(c, self._add(self._mul(right, (a - 0.5) * 0.7 * h), self._mul(up, (b - 0.5) * h)))
                          for a, b in stroke], color)
         except Exception as ex:
             self.mark_failed(ex)
+
+    # ---- v1.59 "Next CSYS": olası koordinat düzlemleri ----
+    OPTION_COLOR = 87      # seçili olmayan düzlemler (NX varsayılan paleti: gri)
+    DIGIT_LINES = {"a": ((0, 1), (1, 1)), "b": ((1, 1), (1, 0.5)), "c": ((1, 0.5), (1, 0)), "d": ((0, 0), (1, 0)),
+                   "e": ((0, 0.5), (0, 0)), "f": ((0, 1), (0, 0.5)), "g": ((0, 0.5), (1, 0.5))}
+    DIGITS = ("abcdef", "bc", "abged", "abgcd", "fgbc", "afgcd", "afgcde", "abc", "abcdefg", "abcdfg")
+
+    def option_key(self):
+        # Seçimin kimliği: değişirse gösterilen düzlemler geçersizdir
+        groups = (self.selected_tubes(), self.selected_fittings(), self.selected_path_curves(), self.get_ordered_points())
+        return (self.workPart.Tag,) + tuple(tuple(o.Tag for o in g) for g in groups)
+
+    def chosen_option(self):
+        # "Next CSYS" ile seçili düzlem; düğmeye basılmadıysa None
+        options = self.__dict__.get("_options")
+        if not options:
+            return None
+        if self._options_for != self.option_key():
+            self.clear_options()
+            return None
+        return options[self._option_no]
+
+    def clear_options(self):
+        if self.__dict__.get("_options"):
+            self.erase_marks()
+            if self._option_auto:
+                self.csys_auto = False                   # seçili CSYS varsa yine geçerli
+        self._options = None
+        self.show_option_text("Automatic (click Next CSYS to see the options)")
+
+    def show_option_text(self, text):
+        block = self.__dict__.get("csysOption")
+        if block is not None:
+            try:
+                block.Value = text
+            except Exception as ex:
+                self.log(f"[csys] {ex}")
+
+    def same_csys(self, a, b):
+        return bool(a and b) and self._dist(a["p"], b["p"]) <= 0.1 and \
+            all(self._dot(u[1], v[1]) > 0.9999 for u, v in zip(a["axes"], b["axes"]))
+
+    def next_csys(self):
+        # İlk basış: düzlemleri bul ve göster, programın seçeceği seçili gelir. Sonraki basış: sıradaki
+        if self.chosen_option():
+            self._option_no = (self._option_no + 1) % len(self._options)
+        else:
+            self.show_status("tube_c is working, please wait - searching the CSYS options")
+            try:
+                self.find_options()
+            finally:
+                self.show_status("")
+        n = len(self._options)
+        self.show_option_text(f"Option {self._option_no + 1} of {n}" + (" (program's choice)" if not self._option_no and
+                                                                       self._option_default else ""))
+        self.draw_options()
+
+    def find_options(self):
+        # Olası düzlemler Apply'daki hesapla bulunur: gösterilen ile oluşan aynıdır
+        auto_before, axes_before = getattr(self, "csys_auto", False), getattr(self, "_auto_csys", None)
+        selected = self.get_csys()[0] is not None
+        key, options, error, default = self.option_key(), [], None, False
+        self._choice, self._tree_args, self._free_ends, self._end_used = None, None, [], None
+        self.csys_auto = True                            # düğme, seçili CSYS yerine otomatik düzlem ister
+        try:
+            def axes():                                  # şimdiki _choice ile düzlem
+                curves = self.source_curves()[0] if self.is_faz2() else []
+                if not curves:
+                    raise Exception("Select the tube in 'Tube Body' to see the CSYS options.")
+                if (self.__dict__.get("_found") or {}).get("line"):
+                    self.build_weld_rows(None, None)
+                else:
+                    self.build_rows_from_curves(curves, None, None, self.get_ordered_points())
+                if not self._auto_csys:
+                    raise Exception(self.csys_help())
+                return dict(self._auto_csys)
+            try:
+                self.find_tube_and_fittings()
+                axes()
+                default = True
+            except Exception as ex:                      # ortak boru belli değilse uçlar yine gösterilebilir
+                error = ex
+                if not self._tree_args:
+                    raise
+            body = self.selected_tube_body()
+            used, flip = self._end_used if default else None, bool(getattr(self, "auto_flip", False))
+            for p in sorted(self._free_ends, key=lambda q: used is not None and self._dist(q, used) > 0.01):
+                for f in (flip, not flip):
+                    self._choice = {"p": p, "flip": f}
+                    try:
+                        if self._tree_args:
+                            self.found_tree(*self._tree_args)
+                        options.append({"p": p, "flip": f, "csys": axes()})
+                    except Exception as ex:
+                        error = error or ex
+            if not options or (not default and len(options) < 2 * len(self._free_ends)):
+                raise error                              # bazı uçlar hesaplanamadı (eşit kollar): sıra seçilmeli
+        except Exception:
+            self.csys_auto = auto_before
+            raise
+        finally:
+            self._choice = self._found = self._tree_args = None
+            self._auto_csys = axes_before
+        self._options, self._option_no, self._options_for = options, 0, key
+        self._option_auto, self._option_default, self._option_body = not auto_before, default, body
+        if selected:
+            self.log("[csys] 'Next CSYS': the selected CSYS is not used.")
+
+    def draw_options(self):
+        self.erase_marks()
+        try:
+            if self.on_drawing():                        # sheet görünüyorsa modeli göster; Apply aynı sheet'i açar
+                self._sheet = self.workPart.DrawingSheets.CurrentDrawingSheet or self.__dict__.get("_sheet")
+                self.ufs.Draw.SetDisplayState(1)
+                self._model_shown = True
+            m = self.workPart.ModelingViews.WorkView.Matrix
+            frame = ((m.Xx, m.Xy, m.Xz), (m.Yx, m.Yy, m.Yz))
+        except Exception as ex:
+            self.log(f"[csys] {ex}")
+            first = dict(self._options[0]["csys"]["axes"])
+            frame = (first["X"], first["Y"])
+        try:
+            pen, to_screen, _ = self.mark_pen(self._option_body)
+            order = sorted(enumerate(self._options), key=lambda x: x[0] == self._option_no)   # seçili en üstte
+            for k, option in order:
+                cs, on = option["csys"], k == self._option_no
+                y = dict(cs["axes"])["Y"]
+                size = max(self.AXIS_SIZE, 0.1 * cs["reach"])
+                color = self.AXIS_COLORS["Y"] if on else self.OPTION_COLOR
+                tip = self._add(cs["p"], self._mul(y, size))
+                if on:
+                    self.draw_axes(cs, self._option_body, frame)
+                else:
+                    pen([to_screen(cs["p"]), to_screen(tip)], color)
+                self.pen_number(pen, to_screen, self._add(tip, self._mul(y, 0.5 * size)), k + 1, frame, 0.3 * size, color)
+        except Exception as ex:
+            self.mark_failed(ex)
+
+    def pen_number(self, pen, to_screen, center, number, frame, h, color):
+        # Sayıyı çizgilerle yazar (geçici yazı komutu gerekmez)
+        text, (right, up) = str(number), frame
+        for i, c in enumerate(text):
+            x0 = (i - (len(text) - 1) / 2) * 0.8 * h
+            for name in self.DIGITS[int(c)]:
+                pen([to_screen(self._add(center, self._add(self._mul(right, x0 + (a - 0.5) * 0.55 * h),
+                                                           self._mul(up, (b - 0.5) * h))))
+                     for a, b in self.DIGIT_LINES[name]], color)
 
     def show_auto_axes(self):
         # Liste yenilenince: otomatik CSYS değiştiyse eksenleri yeniden çiz
@@ -2580,8 +2751,6 @@ class Deep_test:
             o = self._v(origin)
             near = lambda seq: min(self._dist(q["p"], o) for q in lead(seq))
             self._table_reversed = near(items[::-1]) < near(items)
-            if self.__dict__.get("_other_end"):
-                self._start_note = self.OTHER_END_UNUSED
         else:
             o, side = self.auto_start_point(items, fit_objs, chain)
             self._table_reversed = side == "end"
@@ -3700,6 +3869,10 @@ class Deep_test:
             y, z = cls._mul(y, -1), cls._mul(z, -1)
         return x, y, z, a, b
 
+    def csys_flipped(self):
+        choice = self.__dict__.get("_choice")
+        return choice["flip"] if choice else getattr(self, "auto_flip", False)
+
     def use_auto_csys(self, origin, orientation, pts, numbers, start=None):
         # CSYS seçiliyse aynen döner. Değilse pts'ten hesaplar; hesaplanamazsa (None, None).
         # numbers: pts'teki noktaların tablo numaraları
@@ -3707,7 +3880,7 @@ class Deep_test:
         self._auto_csys = None
         if origin is None:
             way, no = (pts, numbers) if start is None else ([start[0]] + list(pts[1:]), [start[1]] + list(numbers[1:]))
-            got = self.axes_from_points(way, getattr(self, "auto_flip", False)) if len(way) > 2 else None
+            got = self.axes_from_points(way, self.csys_flipped()) if len(way) > 2 else None
             if got:
                 x, y, z, a, b = got
                 origin, orientation = NXOpen.Point3d(*pts[0]), CsysAxes(x, y, z)
@@ -3740,9 +3913,15 @@ class Deep_test:
                 f"P1 side: the end with the longer first straight ({self.fmt(max(a, b))} mm, "
                 f"other end {self.fmt(min(a, b))} mm)")
 
-    OTHER_END_NOTE = "P1 side: moved to the other end by the user ('P1 at the Other End')"
-    OTHER_END_UNUSED = ("WARNING: 'P1 at the Other End' was not used, because a CSYS is selected. P1 is the end "
-                        "nearest to the selected CSYS.")
+    CHOICE_NOTE = "P1 side: selected by the user with 'Next CSYS'"
+
+    def end_of_choice(self, ends):
+        # "Next CSYS" ile seçilen uç: ends içindeki sırası, seçim yoksa None. Uçlar düğme için saklanır
+        self._free_ends = [tuple(p) for p in ends]
+        choice = self.__dict__.get("_choice")
+        if not choice:
+            return None
+        return min(range(len(ends)), key=lambda k: self._dist(ends[k], choice["p"]))
 
     def auto_start_point(self, items, picked, chain):
         # CSYS yokken P1: menüden seçilen nokta > elle ilk seçilen nokta/fitting > ilk düz kısmı uzun uç.
@@ -3764,8 +3943,10 @@ class Deep_test:
         side = chosen.get("side") or next((s for s in map(side_of, by_user) if s), None)
         if side is None:
             side, self._start_note = self.longer_side(chain)
-        if self.__dict__.get("_other_end"):
-            side, self._start_note = "end" if side == "start" else "start", self.OTHER_END_NOTE
+        k = self.end_of_choice([base["start"]["p"], base["end"]["p"]])
+        if k is not None:
+            side, self._start_note = ("start", "end")[k], self.CHOICE_NOTE
+        self._end_used = tuple(base[side]["p"])
         if outer.get(chosen.get("tag"), (None,))[0] == side:
             return outer[chosen["tag"]][1]["p"], side
         group = [outer[o.Tag][1] for o in picked if outer.get(o.Tag, (None,))[0] == side]
@@ -3784,9 +3965,9 @@ class Deep_test:
             if cs.get("start"):
                 return (f"automatic: origin P1, +X parallel to the tube (P{cs['start']} to P{cs['a']}), XY plane parallel "
                         f"to P{cs['start']}, P{cs['a']} and P{cs['b']}" +
-                        (", Z flipped by the user" if getattr(self, "auto_flip", False) else "") +
+                        (", Z flipped by the user" if self.csys_flipped() else "") +
                         (" (the selected CSYS was not used)" if self.__dict__.get("_csys_ignored") else ""))
-            side = "-Y side (Z flipped by the user)" if getattr(self, "auto_flip", False) else "+Y side"
+            side = "-Y side (Z flipped by the user)" if self.csys_flipped() else "+Y side"
             return (f"automatic: origin P1, +X from P1 to P{cs['a']}, XY plane through P1, P{cs['a']} and "
                     f"P{cs['b']}, P{cs['b']} on the {side}" +
                     (" (the selected CSYS was not used)" if self.__dict__.get("_csys_ignored") else ""))
@@ -4496,15 +4677,15 @@ class Deep_test:
                 raise Exception(f"P1 must be at a free end, but both ends of the first selected tube ({names([0])}) are "
                                 "connected to other tubes." + self.ORDER_HELP)
             root, order = root[0], list(range(len(read)))
+            self._free_ends = [tuple(root["p"])]          # P1 ilk seçilen boruda; yalnız yönler değişebilir
             lines.append(f"P1 side: the first selected tube ({names([0])}); numbering order selected by the user")
         else:
             if not free:
                 raise Exception(f"The tubes form a closed line: {names(range(len(read)))}. P1 cannot be chosen.")
+            self.end_of_choice([e["p"] for e in free])
             root, order, text = self.weld_order(read, ends, free, other, length)
             lines.append(text)
-        if self.__dict__.get("_other_end"):
-            lines.append("WARNING: 'P1 at the Other End' was not used in this assembly. To change P1, select the tubes in "
-                         "'Tube Body' in the order of the point numbers")
+        self._end_used = tuple(root["p"])
         # Boruları sırayla bağla
         entry, line, place = {root["tube"]: root}, [], {}
         for n, k in enumerate(order):
@@ -4561,8 +4742,11 @@ class Deep_test:
             away = self._unit(g[0]["t0"] if e["side"] == "start" else self._mul(g[-1]["t1"], -1.0))
             first = self.first_straights(read[end["tube"]]["chain"])[0 if end["side"] == "start" else 1]
             legs.append({"tubes": tubes, "end": end, "away": away, "first": first, "len": sum(map(length, tubes))})
-        origin = self.get_csys()[0]
-        if origin is not None and not self.__dict__.get("_csys_unsure"):
+        origin, choice = self.get_csys()[0], self.__dict__.get("_choice")
+        if choice:
+            stem = min(legs, key=lambda x: self._dist(x["end"]["p"], choice["p"]))
+            why = "selected by the user with 'Next CSYS'"
+        elif origin is not None and not self.__dict__.get("_csys_unsure"):
             o = self._v(origin)
             stem = min(legs, key=lambda x: self._dist(x["end"]["p"], o))
             why = "the free end nearest to the selected CSYS"
@@ -4686,6 +4870,8 @@ class Deep_test:
 
     def found_tree(self, read, ends, by_user, lines, help_text):
         # find_weld_line'ın devamı: dallı veya sırası elle verilmiş hat. Dönüş: Listing satırları
+        self._tree_args = (read, ends, by_user, list(lines), help_text)   # "Next CSYS" her uç için yeniden çağırır
+        read, lines = [dict(t) for t in read], list(lines)
         count = {k for e in ends if e["same"] for k in (e["tube"],)}
         alone = [t["name"] for k, t in enumerate(read) if k not in count]
         if alone:
@@ -4767,16 +4953,17 @@ class Deep_test:
             o = self._v(origin)
             near = lambda seq: min(self._dist(q["p"], o) for q in lead(seq))
             back = near(items[::-1]) < near(items)
-            if self.__dict__.get("_other_end"):
-                self._start_note = self.OTHER_END_UNUSED
         else:
             a, b = self.first_straights(line[0]["chain"])[0], self.first_straights(line[-1]["chain"])[1]
             back = b > a + 0.5
             self._start_note = f"P1 side: the end with the longer first straight ({self.fmt(max(a, b))} mm, " \
                 f"other end {self.fmt(min(a, b))} mm)" if abs(a - b) >= 0.5 else \
                 f"P1 side: both first straights are equal ({self.fmt(a)} mm). Check that this is the correct end."
-            if self.__dict__.get("_other_end"):
-                back, self._start_note = not back, self.OTHER_END_NOTE
+            ends = [line[0]["chain"][0]["p0"], line[-1]["chain"][-1]["p1"]]
+            k = self.end_of_choice(ends)
+            if k is not None:
+                back, self._start_note = k == 1, self.CHOICE_NOTE
+            self._end_used = tuple(ends[int(back)])
         self._table_reversed = back
         if back:
             items.reverse()
@@ -4900,8 +5087,8 @@ class Deep_test:
                 hits, loose, reasons = self.fittings_at_ends(chain, ends, bodies, tube, od, bore)
         lines = [f"Found automatically: tube {name}"] if name else []
         first = (getattr(self, "auto_start", None) or {}).get("side") or self.longer_side(chain)[0]
-        if self.__dict__.get("_other_end"):
-            first = "end" if first == "start" else "start"
+        if self.__dict__.get("_choice"):
+            first = min(ends, key=lambda x: self._dist(ends[x], self._choice["p"]))
         for side in ("start", "end"):
             where = "P1 side" if side == first else "last point side"
             if len(hits[side]) > 1:

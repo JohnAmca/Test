@@ -46,18 +46,6 @@ Orijin her zaman P1’dedir ve X borunun içine doğru, boruya paralel bakar. **
 
 ![Her serbest uçta iki seçenek var, seçili olan 1](kilavuz/next_csys.png)
 
-1\
-2\
-3\
-4\
-X\
-Y\
-Z\
-P1\
-P2\
-P3\
-P4
-
 Seçenek 3 veya 4 seçilirse P1 sağ uca geçer ve numaralar ters taraftan başlar.
 
 1. **Next CSYS**’e bas. Olası düzlemler modelde numaralı, geçici oklarla görünür.

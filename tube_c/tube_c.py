@@ -449,6 +449,13 @@
 #                   - P1 tüp ekseninde değilse (dirsek, yandan ağızlı fitting) otomatik CSYS
 #                     eğik çıkıyordu (X, P1'den ilk büküme). Artık orijin yine P1, ama yönler
 #                     tüpün ucundan hesaplanır: X tüpün ilk düz kısmına paralel.
+# v1.54 2026-12-30  Süre ölçümü: Listing'in sonunda "Time" satırı, Apply'daki her adım kaç
+#                   saniye sürdü (lap). Yavaş kısmı bulmak için.
+#                   Hızlandırma (sonuç aynı kalmalı):
+#                   - Tablo, P numaraları ve merkez çizgileri yazılırken ekran çizilmez, sonunda
+#                     bir kez yenilenir (quiet; UF Disp.SetDisplay). Sorun olursa QUIET_DISPLAY = False.
+#                   - Fitting ararken tüp uçlarından uzak gövdelerin kenarları okunmaz (is_far).
+#                   - Part'lar bir Apply içinde ikinci kez boşuna taranmaz.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -456,6 +463,7 @@ import math
 import os
 import re
 import sys
+import time
 import NXOpen
 import NXOpen.Annotations
 import NXOpen.Drawings
@@ -467,7 +475,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.53"
+VERSION = "v1.54"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -531,6 +539,7 @@ READ_TABLES = ("DATUM TABLE", "ANTET TABLE 1", "ANTET TABLE 2", "LAST LETTER TAB
 # 3D Centerline ayarları (kullanıcının NX'teki değerleri, mm)
 CENTERLINE = {"Gap": 1.5, "Size": 3.0}
 CENTERLINE_PAST = 10.0  # çizgi, uçtaki P noktasını bu kadar geçer (sheet üzerinde mm)
+QUIET_DISPLAY = True    # yazarken ekran çizimini kapat (hız); False: eskisi gibi
 CENTERLINE_BENDS = True   # bükümlere de merkez çizgisi
 CENTERLINE_COLOR, CENTERLINE_WIDTH = "Pale Brown", "Three"
 # Sheet dış ölçüleri, inç (genişlik, yükseklik)
@@ -722,8 +731,12 @@ class Deep_test:
         # "Coordinate Table" sekmesi: tablo, not, numaralar, listing.
         # auto (ikinci sekme): görünüm de eklenir, yerleşimi program yapar.
         errorCode = 0
+        self._laps = []
+        self.lap()
         try:
             found = self.find_tube_and_fittings() if auto else []
+            if auto:
+                self.lap("search")
             # Faz 3 (gövde) veya Faz 2 (path eğrileri): noktalar eğrilerden hesaplanır
             curves, phase = self.source_curves() if self.is_faz2() else ([], None)
             origin, orientation = self.get_csys()      # seçilmediyse (None, None): otomatik hesaplanır
@@ -901,6 +914,7 @@ class Deep_test:
             "Use the selected CSYS for the table?\n"
             "Yes: coordinates are given in the selected CSYS.\n"
             "No: the CSYS is calculated automatically (origin P1, X along the tube).") == 1
+        self.lap()                                       # kullanıcının cevap süresi sayılmasın
         self._csys_confirmed = self.csys_key(self.block_csys()) if yes else None
         self.csys_auto = not yes                         # aynı seçim için bir daha sorma
         return yes
@@ -4327,7 +4341,7 @@ class Deep_test:
         # Çalışma part'ı ve bileşenlerindeki görünür gövdeler: [(gövde, prototip gövde, parça adı)]
         # load: tam yüklenmemiş part'ları önce tam yükle
         found, seen = [], set()
-        self._unread_parts = []
+        self._unread_parts, self._newly_loaded = [], False
         def add(body, proto, name):
             if body is None or body.Tag in seen or getattr(body, "IsBlanked", False) \
                     or not getattr(proto, "IsSolidBody", True):
@@ -4347,6 +4361,7 @@ class Deep_test:
                 part = comp.Prototype
                 if load and not part.IsFullyLoaded:
                     part.LoadThisPartFully()
+                    self._newly_loaded = True
                 bodies = list(part.Bodies)
             except Exception as ex:
                 self.log(f"[auto] {comp.DisplayName} could not be read (not loaded?): {ex}")
@@ -4356,12 +4371,29 @@ class Deep_test:
                 add(comp.FindOccurrence(b), b, comp.DisplayName)
         return found
 
+    def is_far(self, body, points, limit):
+        # Gövdenin kutusu (absolute eksenlerde) bütün noktalardan limit'ten uzak mı? Kenarları tek tek
+        # okumadan hızlı eleme. Kutu gövdenin kendi köşesini içermiyorsa (birim veya eksen farkı)
+        # ya da okunamıyorsa False: gövde eskisi gibi tam okunur
+        try:
+            b = [float(x) for x in self.ufs.ModlGeneral.AskBoundingBox(body.Tag)]
+            gap = lambda p: sum(max(b[i] - p[i], 0.0, p[i] - b[i + 3]) ** 2 for i in range(3)) ** 0.5
+            corners = [self._v(v) for e in list(body.GetEdges())[:3] for v in e.GetVertices()]
+            size = max(b[i + 3] - b[i] for i in range(3))
+            if len(corners) < 2 or size <= 0 or any(gap(c) > 0.5 for c in corners):
+                return False
+            return all(gap(self._v(p)) > limit + 1.0 for p in points)
+        except Exception:
+            return False
+
     def fittings_at_ends(self, chain, ends, bodies, tube, od, bore):
         # Tüpün iki ucundaki gövdeler. Dönüş: (değenler, biraz uzaktakiler, kullanılmayanların sebepleri)
         hits, loose, reasons = [{"start": [], "end": []} for _ in range(3)]
         limit = 1.5 * od + 5.0
         for body, _, part_name in bodies:
             if body.Tag == tube.Tag:
+                continue
+            if self.is_far(body, ends.values(), limit):
                 continue
             why, verts = "", []
             for e in body.GetEdges():                   # uzaktaki gövdelerin dairelerini okuma
@@ -4624,10 +4656,11 @@ class Deep_test:
             return []                                   # Faz 1 veya 2 ile çalışılıyor
         if tube is not None and (chosen or self.get_ordered_points()):
             return []                                   # hepsini kullanıcı seçmiş
-        bodies = self.assembly_bodies()
+        # Tüp aranacaksa part'lar baştan tam yüklenir: kısmen yüklü part'ta Tube feature'ı görünmez
+        full = tube is None
+        bodies = self.assembly_bodies(load=full)
         if tube is None:
             is_tube = lambda x: any(self._is_tube_feature(f) for f in x[1].GetFeatures())
-            bodies = self.assembly_bodies(load=True)    # kısmen yüklü part'ta Tube feature'ı görünmez
             tubes = [x for x in bodies if is_tube(x)]
             if not tubes:
                 raise Exception("No body with a Tube feature was found in this part. Select the tube in 'Tube Body'.")
@@ -4643,9 +4676,11 @@ class Deep_test:
         bore = (inner or 0.8 * od) / 2
         ends = {"start": chain[0]["p0"], "end": chain[-1]["p1"]}
         hits, loose, reasons = self.fittings_at_ends(chain, ends, bodies, tube, od, bore)
-        if not all(hits.values()):                      # kısmen yüklü part'ta kenarlar eksik olabilir
-            self._fitting_cache = {}
-            hits, loose, reasons = self.fittings_at_ends(chain, ends, self.assembly_bodies(load=True), tube, od, bore)
+        if not all(hits.values()) and not full:         # kısmen yüklü part'ta kenarlar eksik olabilir
+            bodies = self.assembly_bodies(load=True)
+            if self._newly_loaded:                      # yeni yüklenen yoksa sonuç aynı çıkar
+                self._fitting_cache = {}
+                hits, loose, reasons = self.fittings_at_ends(chain, ends, bodies, tube, od, bore)
         lines = [f"Found automatically: tube {name}"] if name else []
         first = (getattr(self, "auto_start", None) or {}).get("side") or self.longer_side(chain)[0]
         for side in ("start", "end"):
@@ -4989,28 +5024,36 @@ class Deep_test:
         near = self.place_side_by_side(w, h, self.table_block_guess(rows, rules), size)
         point, (left, top) = near or (None, (AUTO_MARGIN, h - AUTO_MARGIN))      # olmazsa tablo sol üstte
         self._auto_origin = NXOpen.Point3d(left, top, 0.0)
+        self.quiet(True)
         try:
             table_size = self.create_coordinate_table(lw, rows, rules)
         finally:
             self._auto_origin = None
+            self.quiet(False)
         block = self.table_block(lw, rows, rules, table_size)
+        self.lap("table")
         if near is None:
             point, fits = self.view_place(w, h, block, size)
             if not fits:
                 lw.WriteLine(self.no_room_text(w, h, block, size, scale))
         view = self.create_tube_view(lw, origin, axes, center, point, scale, max(w, h))
         self._view_lines = self.sheet_line() + [self.set_smooth_edges(view)]
+        self.lap("view")
         frame, arrows = self.widen_view_frame(lw, view, origin, center, size)
         x0, y0, x1, y1 = frame
         blocked = [arrows, (left, top - block[1], left + block[0], top),
                    (x0 - 1, y0, x0 + 1, y1), (x1 - 1, y0, x1 + 1, y1), (x0, y0 - 1, x1, y0 + 1), (x0, y1 - 1, x1, y1 + 1)]
         tube = self.tube_band(view, rows, scale)
+        self.quiet(True)
         self.place_point_notes(lw, rows, view, lambda points, texts: self.clear_labels(
             points, texts, NOTE_TEXT_SIZE, tube, blocked, (5.0, 5.0, w - 5.0, h - 5.0)))
+        self.lap("numbers")
         try:
             self._view_lines += self.add_centerlines(view, rows, axes, scale)
         except Exception as ex:
             self._view_lines.append(f"WARNING: 3D centerlines could not be created: {ex}")
+        self.quiet(False)
+        self.lap("centerlines")
         self._csys_saved = self.save_auto_csys()
         return view, table_size
 
@@ -5020,6 +5063,44 @@ class Deep_test:
         if self._csys_missing:
             raise Exception(self.csys_help())
         return self.create_outputs(rows, None, auto)
+
+    def lap(self, name=None):
+        # Süre ölçümü: bir önceki lap'ten bu yana geçen süreyi "name" adımına yazar.
+        # name=None: yalnız sayacı sıfırlar (kullanıcıyı beklerken geçen süre sayılmasın)
+        now = time.perf_counter()
+        laps = self.__dict__.setdefault("_laps", [])
+        if name is not None and self.__dict__.get("_lap_at") is not None:
+            laps.append((name, now - self._lap_at))
+        self._lap_at = now
+
+    def quiet(self, on):
+        # Ekran çizimini kapatır (True) / açar (False). Sheet-model geçişi sırasında açık olmalı.
+        # Hız içindir; komut çalışmazsa eskisi gibi devam edilir
+        if on == self.__dict__.get("_quiet", False) or (on and not QUIET_DISPLAY):
+            return
+        try:
+            C = NXOpen.UF.UFConstants
+            self.ufs.Disp.SetDisplay(C.UF_DISP_SUPPRESS_DISPLAY if on else C.UF_DISP_UNSUPPRESS_DISPLAY)
+            self._quiet = on
+            if on:
+                self._redraw = True
+        except Exception as ex:
+            self.log(f"[display] {ex}")
+
+    def redraw(self):
+        # Ekranı yeniden açar ve kapalıyken değişenleri bir kez çizer
+        self.quiet(False)
+        if self.__dict__.pop("_redraw", False):
+            try:
+                self.ufs.Disp.RegenerateDisplay()
+            except Exception as ex:
+                self.log(f"[display] {ex}")
+
+    def time_line(self):
+        laps = self.__dict__.get("_laps") or []
+        one = lambda v: f"{v:.1f}".replace(".", ",")
+        return "Time              : " + " | ".join(f"{n} {one(t)} s" for n, t in laps) + \
+               f" | total {one(sum(t for _, t in laps))} s"
 
     def create_outputs(self, rows, report=None, auto=False):
         # ÇIKTI: tüm çıktıları tek undo noktası altında üretir.
@@ -5032,6 +5113,7 @@ class Deep_test:
                                              "The drawing of this tube has just been created. Nothing was created "
                                              "again.\nTo create it again, close the dialog and undo it (Ctrl+Z) first.")
             return 0
+        self.lap("read tube")
         undo_all = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Visible, "Tube Point Coordinate Table")
         self.clear_highlight()
         self._csys_saved = self._view_text = self._points_text = None
@@ -5052,7 +5134,9 @@ class Deep_test:
                 self.write_tube_info(lw, info)
 
             # Numaralardan önce: P notları bu noktalara bağlanır
+            self.lap("sheet and listing")
             self._points_text = self.save_model_points(rows)
+            self.lap("model points")
             self._loose_notes, self._view_lines = [], []
             datums = self.part_datums()
             if auto:
@@ -5060,13 +5144,18 @@ class Deep_test:
                 note_view, table_size = self.create_drawing(lw, rows, rules)
             else:
                 notes_on = self.toggle_value(self.noteToggle, self.toggle0.Value)
+                self.quiet(True)
                 note_view = self.place_point_notes(lw, rows) if notes_on else None
+                self.lap("numbers")
                 table_size = None
                 if self.toggle0.Value == True:
                     table_size = self.create_coordinate_table(lw, rows, rules)
+                    self.quiet(False)
+                    self.lap("table")
                     self._csys_saved = self.save_auto_csys()
 
             self._view_lines += self.move_datums(datums, auto)
+            self.redraw()
 
             # Özet: her nokta yalnızca geçerli olan biçimde görünsün
             kinds = {i: self.point_kind(i, rules, r.get("default"))[0] for i, r in enumerate(rows, 1)}
@@ -5082,16 +5171,20 @@ class Deep_test:
                 lw.WriteLine("Note: " + self.points_text(hidden) + " written in more than one field. "
                              "Priority: Reference > No tolerance > Custom tolerance.")
             self.write_summary(lw, len(rows), notes_on, note_view, summary_rules, table_size)
+            self.lap("other")
+            lw.WriteLine(self.time_line())
             if auto:
                 self._auto_done = done
 
         except Exception as ex:
             # Yarım kalan numara/tabloyu sil: işlem başlamadan önceki hale dön
             undo_msg = "All changes were undone."
+            self.quiet(False)
             try:
                 self.theSession.UndoToMark(undo_all, None)
             except Exception:
                 undo_msg = "Automatic undo failed. Use Ctrl+Z to undo."
+            self.redraw()
             self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error,
                                          str(ex) + "\n\n" + undo_msg)
             return 1

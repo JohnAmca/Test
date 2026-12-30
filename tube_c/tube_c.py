@@ -462,6 +462,11 @@
 # v1.56 2026-12-30  "Sheet and Views" sekmesine "P1 at the Other End" (DLX: otherEnd). Açıkken otomatik
 #                   resimde P1 ve koordinat düzlemi, programın seçeceği ucun karşısındaki uca konur
 #                   (tek boru ve kaynaklı takım). Dialog her açılışta kapalı gelir.
+# v1.57 2026-12-30  Dallı (Y, T) kaynaklı takım. Hat bir ağaç olarak okunur (weld_tree): önce ortak
+#                   boru, sonra uzun kol, sonra diğer kol; numaralar kesintisiz devam eder.
+#                   - Kollar eşitse, ortak boru belli değilse veya birden fazla dallanma varsa
+#                     program tahmin etmez: borular "Tube Body"de numara sırasıyla seçilir.
+#                   - "Tube Body" çoklu seçim oldu (DLX). Birden fazla boru yalnız ikinci sekmede.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -481,7 +486,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.56"
+VERSION = "v1.57"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -746,6 +751,9 @@ class Deep_test:
         self._other_end = bool(auto and self.toggle_value(getattr(self, "otherEnd", None), False))
         self.say("searching the tube and fittings" if auto else "reading the tube")
         try:
+            if not auto and len(self.selected_tubes()) > 1:
+                raise Exception("Several tubes are selected in 'Tube Body'. The table of a welded assembly is created "
+                                "in the 'Sheet and Views' tab.\nFor the table of a single tube, select only that tube.")
             found = self.find_tube_and_fittings() if auto else []
             if auto:
                 self.lap("search")
@@ -2700,10 +2708,19 @@ class Deep_test:
             objs = [o for o in blk.GetSelectedObjects() if o is not None] if blk is not None else []
         except Exception:
             objs = []
+        if len(objs) > 1 and self.__dict__.get("_found"):
+            return self._found["tube"]              # dallı takım: o an okunan boru
         if objs:
             return objs[0]
         found = self.__dict__.get("_found")         # otomatik resim: programın bulduğu tüp
         return found["tube"] if found else None
+
+    def selected_tubes(self):
+        # "Tube Body"de seçilen bütün borular, seçim sırasıyla
+        try:
+            return [o for o in self.tubeBody.GetSelectedObjects() if o is not None]
+        except Exception:
+            return []
 
     def set_body_filter(self):
         # "Tüp Gövdesi" ve "Fitting" alanları sadece solid gövde seçsin
@@ -4459,7 +4476,119 @@ class Deep_test:
                 reasons[side].append(f"{part_name}: {self.fmt(gap)} mm away from the tube end")
         return hits, loose, reasons
 
-    def find_weld_line(self, bodies, tubes):
+    ORDER_HELP = ("\nSelect the tubes in 'Tube Body' in the order of the point numbers: first the tube with P1, "
+                  "then the tubes of one branch, then the tubes of the other branch.")
+
+    def weld_tree(self, read, ends, by_user):
+        # Dallı hat veya boruları kullanıcının sırayla seçtiği hat. e["same"]: aynı yerde buluşan diğer uçlar.
+        # Dönüş: (hat, Listing satırları). Hattaki her boru: zinciri P1'den uzağa doğru, "parent": bağlı olduğu
+        # önceki borunun sırası (ilkinde None), "kids": devamındaki boru sayısı, "end_fit": serbest uçtaki fitting
+        names = lambda ks: ", ".join(read[k]["name"] for k in ks)
+        other = lambda e: next(f for f in ends if f["tube"] == e["tube"] and f is not e)
+        length = lambda k: sum(g["len"] for g in read[k]["chain"])
+        free = [e for e in ends if not e["same"]]
+        lines = []
+        if by_user:
+            root = [e for e in free if e["tube"] == 0]
+            if not root:
+                raise Exception(f"P1 must be at a free end, but both ends of the first selected tube ({names([0])}) are "
+                                "connected to other tubes." + self.ORDER_HELP)
+            root, order = root[0], list(range(len(read)))
+            lines.append(f"P1 side: the first selected tube ({names([0])}); numbering order selected by the user")
+        else:
+            if not free:
+                raise Exception(f"The tubes form a closed line: {names(range(len(read)))}. P1 cannot be chosen.")
+            root, order, text = self.weld_order(read, ends, free, other, length)
+            lines.append(text)
+        if self.__dict__.get("_other_end"):
+            lines.append("WARNING: 'P1 at the Other End' was not used in this assembly. To change P1, select the tubes in "
+                         "'Tube Body' in the order of the point numbers")
+        # Boruları sırayla bağla
+        entry, line, place = {root["tube"]: root}, [], {}
+        for n, k in enumerate(order):
+            if n:
+                links = [e for e in ends if e["tube"] == k and any(f["tube"] in place for f in e["same"])]
+                if not links:
+                    raise Exception(f"{names([k])} is not connected to the tubes before it ({names(order[:n])})." +
+                                    self.ORDER_HELP)
+                if len(links) > 1:
+                    raise Exception(f"The tubes form a closed line at {names([k])}. This is not supported.")
+                entry[k] = links[0]
+            e = entry[k]
+            t, out = read[k], other(e)
+            before = [f["tube"] for f in e["same"] if f["tube"] in place and entry[f["tube"]] is not f]
+            t["parent"] = place[before[0]] if n and before else None
+            if n and not before:                         # yalnız P1 ucuna bağlı: P1 orada serbest uç olamaz
+                raise Exception(f"{names([k])} is not connected to the far end of a tube before it." + self.ORDER_HELP)
+            if e["side"] == "end":
+                t["chain"] = [self._flip(g) for g in reversed(t["chain"])]
+            t["kids"] = len({f["tube"] for f in out["same"]})
+            t["joint"] = out["fit"][1] if out["fit"] and t["kids"] else None
+            t["joint_body"] = out["fit"][0] if out["fit"] and t["kids"] else None
+            t["end_fit"] = out["fit"][0] if out["fit"] and not t["kids"] else None
+            t["ends"] = (e, out)
+            place[k] = n
+            line.append(t)
+        return line, lines
+
+    def weld_order(self, read, ends, free, other, length):
+        # Boru sırasını program bulur: tek dallanma, belli bir ortak boru ve farklı boyda kollar gerekir.
+        # Dönüş: (P1 ucu, boru sırası, Listing satırı)
+        def leg(e):                                      # dallanmadaki uçtan serbest uca: (borular, serbest uç)
+            tubes = []
+            while e["tube"] not in tubes:
+                tubes.append(e["tube"])
+                out = other(e)
+                if not out["same"]:
+                    return tubes, out
+                e = out["same"][0]
+            raise Exception("The tubes form a closed line. This is not supported.")
+        forks = []
+        for e in ends:
+            if len(e["same"]) > 1 and not any(e in f for f in forks):
+                forks.append([e] + e["same"])
+        at = lambda f: f[0]["fit"][1] if f[0]["fit"] else self.fmt_pt(f[0]["p"])
+        if len(forks) > 1:
+            raise Exception("The line branches at more than one place: " + ", ".join(at(f) for f in forks) +
+                            ". The program cannot choose the numbering order." + self.ORDER_HELP)
+        fork = forks[0]
+        legs = []
+        for e in fork:
+            tubes, end = leg(e)
+            g = read[e["tube"]]["chain"]
+            away = self._unit(g[0]["t0"] if e["side"] == "start" else self._mul(g[-1]["t1"], -1.0))
+            first = self.first_straights(read[end["tube"]]["chain"])[0 if end["side"] == "start" else 1]
+            legs.append({"tubes": tubes, "end": end, "away": away, "first": first, "len": sum(map(length, tubes))})
+        origin = self.get_csys()[0]
+        if origin is not None and not self.__dict__.get("_csys_unsure"):
+            o = self._v(origin)
+            stem = min(legs, key=lambda x: self._dist(x["end"]["p"], o))
+            why = "the free end nearest to the selected CSYS"
+        else:
+            # Ortak boru: diğerlerine en ters duran kol (Y'nin gövdesi, T'nin düz hattı)
+            for x in legs:
+                x["turn"] = sum(math.degrees(math.acos(max(-1.0, min(1.0, self._dot(x["away"], y["away"])))))
+                                for y in legs if y is not x)
+            top = max(x["turn"] for x in legs)
+            best = sorted((x for x in legs if x["turn"] > top - 10.0), key=lambda x: -x["first"])
+            if len(best) > 1 and best[0]["first"] - best[1]["first"] < 0.5:
+                raise Exception(f"The line branches at {at(fork)}. The tube with P1 is not clear: " +
+                                " and ".join(read[x["tubes"][0]]["name"] for x in best) + " are equal candidates." +
+                                self.ORDER_HELP)
+            stem = best[0]
+            why = "the common tube" if len(best) == 1 else "the longer first straight on the straight-through line"
+        arms = sorted((x for x in legs if x is not stem), key=lambda x: -x["len"])
+        for a, b in zip(arms, arms[1:]):
+            if a["len"] - b["len"] < 1.0:
+                raise Exception(f"The line branches at {at(fork)} and the branches have the same length "
+                                f"({self.fmt(a['len'])} mm and {self.fmt(b['len'])} mm). The program cannot choose which "
+                                "one is numbered first." + self.ORDER_HELP)
+        order = stem["tubes"][::-1] + [k for x in arms for k in x["tubes"]]
+        text = f"P1 side: {why} ({read[order[0]]['name']}). Numbering order: " + \
+            ", ".join(read[k]["name"] for k in order) + " (longer branch first)"
+        return stem["end"], order, text
+
+    def find_weld_line(self, bodies, tubes, by_user=False):
         # Birden fazla tüp: ara fittinglerle uç uca bağlı tek bir hat mı?
         # Hat self._found["line"]'a yazılır: [{"tube", "name", "chain" (hat yönünde), "cand", "joint"}]
         # joint: bu tüpten sonraki ara fittingin adı (doğrudan kaynakta None). Dönüş: Listing satırları
@@ -4503,17 +4632,16 @@ class Deep_test:
                 e["hits"] = joining
             e["fit"] = e["hits"][0] if e["hits"] else None
         # Bağlantılar: aynı fittinge kaynaklı veya doğrudan uç uca duran tüp uçları
+        # Dönüş: aynı yerde buluşan diğer tüp uçları. Birden fazlaysa hat dallanıyor
         def joined(e):
-            same = [f for f in ends if f is not e and
+            return [f for f in ends if f is not e and
                     ((e["fit"] and f["fit"] and e["fit"][0].Tag == f["fit"][0].Tag) or
                      (f["tube"] != e["tube"] and self._dist(e["p"], f["p"]) <= self.WELD_GAP))]
-            if len(same) > 1:
-                raise Exception(f"The line branches at {e['fit'][1] if e['fit'] else self.fmt_pt(e['p'])}: "
-                                f"{len(same) + 1} tube ends meet there. A branched assembly is not supported yet." +
-                                help_text)
-            return same[0] if same else None
         for e in ends:
-            e["next"] = joined(e)
+            e["same"] = joined(e)
+            e["next"] = e["same"][0] if e["same"] else None
+        if by_user or any(len(e["same"]) > 1 for e in ends):
+            return self.found_tree(read, ends, by_user, lines, help_text)
         other = lambda e: next(f for f in ends if f["tube"] == e["tube"] and f is not e)
         free = [e for e in ends if e["next"] is None]
         if not free:
@@ -4544,20 +4672,53 @@ class Deep_test:
                 lines.append(f"WARNING: No fitting was found at the tube end {self.fmt_pt(e['p'])}. "
                              "The tube end itself is used there.")
                 lines += ["   Not used: " + t for t in e["reasons"] + getattr(self, "_unread_parts", [])]
+        # weld_tree ile aynı alanlar: hat tek sıra
+        for i, t in enumerate(line):
+            t["parent"], t["kids"] = (i - 1 if i else None), int(i < len(line) - 1)
+            t["end_fit"] = last["fit"][0] if last["fit"] and not t["kids"] else None
         fits = [b for b in [first["fit"] and first["fit"][0]] + [t["joint_body"] for t in line] +
                 [last["fit"] and last["fit"][0]] if b]
         self._found = {"tube": line[0]["tube"], "fittings": fits, "line": line,
                        "outer": [f["fit"][0] if f["fit"] else None for f in (first, last)]}
         return lines
 
+    def found_tree(self, read, ends, by_user, lines, help_text):
+        # find_weld_line'ın devamı: dallı veya sırası elle verilmiş hat. Dönüş: Listing satırları
+        count = {k for e in ends if e["same"] for k in (e["tube"],)}
+        alone = [t["name"] for k, t in enumerate(read) if k not in count]
+        if alone:
+            raise Exception(f"Not connected to the other tubes: {', '.join(alone)}" + help_text)
+        line, more = self.weld_tree(read, ends, by_user)
+        if len(line) < len(read):
+            raise Exception("Not connected to the other tubes: " +
+                            ", ".join(t["name"] for t in read if t not in line) + help_text)
+        lines += more
+        for i, t in enumerate(line):
+            e, out = t["ends"]
+            for x, free in ((e, t["parent"] is None), (out, not t["kids"])):
+                if free and x["fit"]:
+                    lines.append(f"Found automatically: fitting {x['fit'][1]} (free end of {t['name']})")
+                elif free:
+                    lines.append(f"WARNING: No fitting was found at the tube end {self.fmt_pt(x['p'])}. "
+                                 "The tube end itself is used there.")
+                    lines += ["   Not used: " + r for r in x["reasons"] + getattr(self, "_unread_parts", [])]
+                if x["gap"]:
+                    lines.append(f"WARNING: fitting {x['fit'][1]} is {self.fmt(x['gap'])} mm away from the end of "
+                                 f"{t['name']}. Check it.")
+        start = line[0]["ends"][0]["fit"]
+        fits = [start and start[0]] + [b for t in line for b in (t["joint_body"], t["end_fit"])]
+        self._found = {"tube": line[0]["tube"], "fittings": [b for b in fits if b], "line": line, "tree": True,
+                       "outer": [start[0] if start else None, None]}
+        return lines
+
     def build_weld_rows(self, origin, orientation):
         # KAYNAK: kaynaklı takım. Hat boyunca bütün noktalar tek listede. Dönüş: (rows, rapor satırları)
-        line, outer = self._found["line"], list(self._found["outer"])
+        line, outer, tree = self._found["line"], list(self._found["outer"]), bool(self._found.get("tree"))
         self._start_note, notes, items, extra = None, [], [], []
         for i, t in enumerate(line):
             self._faz3_sel = t["cand"]
             pts, warns = self.path_points(t["chain"])
-            fits = [b for b, here in ((outer[0], i == 0), (outer[1], i == len(line) - 1)) if b is not None and here]
+            fits = [b for b in (outer[0] if i == 0 else None, t["end_fit"]) if b is not None]
             found, _, fit_notes = self.ports_of_fittings(t["chain"], [], fits)
             got, fit_warns = self.merge_fit_points(t["chain"], pts, [self._v(f.Coordinates) for f in found], found, None,
                                                    [f.side for f in found])
@@ -4567,9 +4728,10 @@ class Deep_test:
             uc = [q for q in got if q["kind"] == "uc"]
             if i > 0:
                 uc[0]["default"] = "ref"                 # ara kaynak uçları referans
-            if i < len(line) - 1:
+            if t["kids"]:
                 uc[-1]["default"] = "ref"
-            if items and self._dist(items[-1]["p"], uc[0]["p"]) <= self.PATH_TOL:
+            before = [q for q in items if q["kind"] == "uc" and q["tube"] == t["parent"]][-1:]
+            if before and self._dist(before[0]["p"], uc[0]["p"]) <= self.PATH_TOL:
                 got.remove(uc[0])                        # doğrudan kaynak: ortak nokta bir kez
             items += got
             if t["joint_body"] is not None:              # ara fittingin tüplere bağlı olmayan ağızları
@@ -4578,14 +4740,14 @@ class Deep_test:
                                               (inner or 0.8 * (od or 25.0)) / 2)[2]
                 skipped, rounded = self._port_notes
                 a, n = t["chain"][-1]["p1"], t["chain"][-1]["t1"]
-                b, m = line[i + 1]["chain"][0]["p0"], line[i + 1]["chain"][0]["t0"]
+                nexts = [(x["chain"][0]["p0"], x["chain"][0]["t0"]) for x in line if x["parent"] == i]
                 k = 0
                 for q in sorted(ports, key=lambda q: self._dist(q, a)):
-                    if self._dist(q, b) <= max(self.WELD_GAP, (od or 25.0) / 2):
+                    if any(self._dist(q, b) <= max(self.WELD_GAP, (od or 25.0) / 2) for b, _ in nexts):
                         continue                         # sonraki tüpün kaynak yüzü
                     k += 1
                     items.append({"p": tuple(q), "r": None, "kind": "fit", "default": None, "tube": i, "joint": True,
-                                  "port": max(0.01, min(self.axis_offset(q, a, n), self.axis_offset(q, b, m))),
+                                  "port": max(0.01, min(self.axis_offset(q, x, y) for x, y in [(a, n)] + nexts)),
                                   "obj": FittingPort(q, f"port:{t['joint_body'].Tag}:j{k}", t["joint_body"], None)})
                 extra += [f"WARNING: {t['joint']}: {w} has no flat end face, the outermost circle was used. Check the point."
                           for w in dict.fromkeys(rounded)]
@@ -4594,10 +4756,12 @@ class Deep_test:
                               if not w.startswith("tube axis")]
         # P1: seçili CSYS'nin orijinine yakın uç, yoksa ilk düz kısmı uzun olan uç
         lead = lambda seq: seq[:next(k for k, q in enumerate(seq) if q["kind"] == "uc") + 1]
-        starts = [q["p"] for seq in (lead(items), lead(items[::-1])) for q in (seq[:-1] or seq)]
+        starts = [q["p"] for seq in ([lead(items)] if tree else [lead(items), lead(items[::-1])]) for q in (seq[:-1] or seq)]
         if not self.csys_fits(origin, starts):
             origin = orientation = None
-        if origin is not None:
+        if tree:                                         # sıra weld_tree'de belirlendi
+            back, o = False, self._v(origin) if origin is not None else None
+        elif origin is not None:
             o = self._v(origin)
             near = lambda seq: min(self._dist(q["p"], o) for q in lead(seq))
             back = near(items[::-1]) < near(items)
@@ -4619,6 +4783,8 @@ class Deep_test:
             for i, t in enumerate(line):
                 t["chain"] = [self._flip(g) for g in reversed(t["chain"])]
                 t["joint"], t["joint_body"] = joints[i]
+                t["end_fit"] = outer[0] if i == len(line) - 1 else None
+                t["parent"], t["kids"] = (i - 1 if i else None), int(i < len(line) - 1)
             for q in items:
                 q["tube"] = len(line) - 1 - q["tube"] - (1 if q.get("joint") else 0)
             outer.reverse()
@@ -4642,14 +4808,19 @@ class Deep_test:
                          "radius": q["r"], "obj": q.get("obj"), "kind": q["kind"], "default": q["default"],
                          "port": q.get("port"), "seg": q.get("seg"), "side": q.get("side"), "away": q.get("away"),
                          "manual": None, "tube": q["tube"], "joint": q.get("joint", False)})
-        report = [f"Welded assembly: {len(line)} tubes in one line -> {len(rows)} points"]
+        branches = sum(max(0, t["kids"] - 1) for t in line)
+        report = [f"Welded assembly: {len(line)} tubes " + ("in one line" if not branches else "in a branched line") +
+                  f" -> {len(rows)} points"]
         infos = []
         for i, t in enumerate(line):
             mine = [k for k, r in enumerate(rows, 1) if r["tube"] == i and not r["joint"]]
             mouths = [f"P{k}" for k, r in enumerate(rows, 1) if r["tube"] == i and r["joint"]]
             text = f"   Tube {i + 1}: {t['name']}, P{mine[0]}-P{mine[-1]}"
-            if i < len(line) - 1:
-                text += f"; then {'fitting ' + t['joint'] if t['joint'] else 'welded directly to the next tube'}"
+            if tree and i:
+                text += f" (connected to Tube {t['parent'] + 1})"
+            if t["kids"]:
+                text += f"; then {'fitting ' + t['joint'] if t['joint'] else 'welded directly to the next tube'}" + \
+                    (f", {t['kids']} branches" if t["kids"] > 1 else "")
                 text += f" (opening {', '.join(mouths)})" if mouths else ""
             report.append(text)
             notes += [n for n in (t["cand"].get("note"), self.check_tube_ends(t["chain"], rows, t["cand"])) if n]
@@ -4689,6 +4860,12 @@ class Deep_test:
         tube, name, chosen = self.selected_tube_body(), None, bool(self.selected_fittings())
         if tube is None and (self.selected_path_curves() or self.get_ordered_points()):
             return []                                   # Faz 1 veya 2 ile çalışılıyor
+        order = self.selected_tubes()
+        if len(order) > 1:                              # kaynaklı takım, numara sırasını kullanıcı verdi
+            bodies = self.assembly_bodies(load=True)
+            known = {x[0].Tag: x for x in bodies}
+            tubes = [known.get(b.Tag, (b, b, f"Selected tube {k}")) for k, b in enumerate(order, 1)]
+            return self.find_weld_line(bodies, tubes, True)
         if tube is not None and (chosen or self.get_ordered_points()):
             return []                                   # hepsini kullanıcı seçmiş
         # Tüp aranacaksa part'lar baştan tam yüklenir: kısmen yüklü part'ta Tube feature'ı görünmez
@@ -5018,8 +5195,11 @@ class Deep_test:
         if line:                                         # kaynaklı takım: her tüp kendi noktalarıyla
             outer, items, missing, tubes = self._found["outer"], [], 0, [t["tube"] for t in line]
             for i, t in enumerate(line):
-                fits = [b for b, here in ((outer[0], i == 0), (outer[1], i == len(line) - 1)) if b is not None and here]
-                fits += [t["joint_body"]] if t["joint_body"] is not None else []
+                fits = [b for b in (outer[0] if i == 0 else None, t["end_fit"], t["joint_body"]) if b is not None]
+                up = line[t["parent"]] if i else None    # dallanan fittingin bu kola bakan ekseni
+                if up and up["kids"] > 1 and up["joint_body"] is not None and \
+                        abs(self._dot(self._unit(up["chain"][-1]["t1"]), self._unit(t["chain"][0]["t0"]))) < 0.9999:
+                    fits.append(up["joint_body"])
                 got, miss = self.centerline_items(t["tube"], fits, self.tube_rows(rows, i, t["chain"]), axes, scale)
                 items, missing = items + got, missing + miss
         else:

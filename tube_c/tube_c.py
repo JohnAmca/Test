@@ -456,6 +456,9 @@
 #                     bir kez yenilenir (quiet; UF Disp.SetDisplay). Sorun olursa QUIET_DISPLAY = False.
 #                   - Fitting ararken tüp uçlarından uzak gövdelerin kenarları okunmaz (is_far).
 #                   - Part'lar bir Apply içinde ikinci kez boşuna taranmaz.
+# v1.55 2026-12-30  Apply çalışırken NX'in mesaj satırında (prompt ve status alanı) hangi adımda
+#                   olduğu yazar: "tube_c is working, please wait - step 4 of 8: table" (say, say_end;
+#                   UF Ui.SetPrompt / SetStatus). Bitince süre, hata olursa "stopped" yazılır.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -475,7 +478,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.54"
+VERSION = "v1.55"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -733,10 +736,13 @@ class Deep_test:
         errorCode = 0
         self._laps = []
         self.lap()
+        self._steps, self._step = (self.STEPS_AUTO if auto else self.STEPS_MANUAL), None
+        self.say("searching the tube and fittings" if auto else "reading the tube")
         try:
             found = self.find_tube_and_fittings() if auto else []
             if auto:
                 self.lap("search")
+                self.say("reading the tube")
             # Faz 3 (gövde) veya Faz 2 (path eğrileri): noktalar eğrilerden hesaplanır
             curves, phase = self.source_curves() if self.is_faz2() else ([], None)
             origin, orientation = self.get_csys()      # seçilmediyse (None, None): otomatik hesaplanır
@@ -767,8 +773,10 @@ class Deep_test:
         except Exception as ex:
             # ---- Enter your exception handling code here -----
             errorCode = 1
+            self.say_end(False)
             self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
         finally:
+            self._steps = None
             self._found = None
             self.show_sheet_info()
 
@@ -908,6 +916,8 @@ class Deep_test:
 
     def ask_selected_csys(self):
         # Seçili Absolute CSYS/WCS'nin orijini P1'de değil: bilerek mi seçildi? Evetse True
+        if self.__dict__.get("_steps"):
+            self.show_status("tube_c is waiting for your answer")
         yes = self.theUI.NXMessageBox.Show(
             "Tube Drawing", NXOpen.NXMessageBox.DialogType.Question,
             "The selected CSYS is the absolute CSYS or the WCS, and P1 is not at its origin.\n\n"
@@ -915,6 +925,8 @@ class Deep_test:
             "Yes: coordinates are given in the selected CSYS.\n"
             "No: the CSYS is calculated automatically (origin P1, X along the tube).") == 1
         self.lap()                                       # kullanıcının cevap süresi sayılmasın
+        self.__dict__["_said_at"] = 0.0
+        self.say(None)
         self._csys_confirmed = self.csys_key(self.block_csys()) if yes else None
         self.csys_auto = not yes                         # aynı seçim için bir daha sorma
         return yes
@@ -4352,8 +4364,11 @@ class Deep_test:
             add(b, b, "this part")
         root = self.workPart.ComponentAssembly.RootComponent
         stack = list(root.GetChildren()) if root is not None else []
+        count = 0
         while stack:
             comp = stack.pop(0)
+            count += 1
+            self.say(None, f", component {count}")
             if getattr(comp, "IsSuppressed", False) or getattr(comp, "IsBlanked", False):
                 continue
             stack += list(comp.GetChildren())
@@ -4989,14 +5004,18 @@ class Deep_test:
             tubes = [body]
             items, missing = self.centerline_items(body, self.selected_fittings(), rows, axes, scale)
         count, same, errors = 0, 0, []
-        for cyl, want in items:
+        faces = [f for b in tubes for f in self.bend_faces(b)] if CENTERLINE_BENDS else []
+        total = len(items) + len(faces)
+        for k, (cyl, want) in enumerate(items, 1):
+            self.say(None, f" {k} of {total}")
             try:
                 same += not self.place_centerline(view, cyl, want)
                 count += 1
             except Exception as ex:
                 errors.append(str(ex))
         bends = 0
-        for face, ring in ([f for b in tubes for f in self.bend_faces(b)] if CENTERLINE_BENDS else []):
+        for k, (face, ring) in enumerate(faces, len(items) + 1):
+            self.say(None, f" {k} of {total}")
             try:
                 self.add_centerline(view, face, ring, 0.0, 0.0)
                 bends += 1
@@ -5024,6 +5043,7 @@ class Deep_test:
         near = self.place_side_by_side(w, h, self.table_block_guess(rows, rules), size)
         point, (left, top) = near or (None, (AUTO_MARGIN, h - AUTO_MARGIN))      # olmazsa tablo sol üstte
         self._auto_origin = NXOpen.Point3d(left, top, 0.0)
+        self.say("table")
         self.quiet(True)
         try:
             table_size = self.create_coordinate_table(lw, rows, rules)
@@ -5036,6 +5056,7 @@ class Deep_test:
             point, fits = self.view_place(w, h, block, size)
             if not fits:
                 lw.WriteLine(self.no_room_text(w, h, block, size, scale))
+        self.say("view")
         view = self.create_tube_view(lw, origin, axes, center, point, scale, max(w, h))
         self._view_lines = self.sheet_line() + [self.set_smooth_edges(view)]
         self.lap("view")
@@ -5044,10 +5065,12 @@ class Deep_test:
         blocked = [arrows, (left, top - block[1], left + block[0], top),
                    (x0 - 1, y0, x0 + 1, y1), (x1 - 1, y0, x1 + 1, y1), (x0, y0 - 1, x1, y0 + 1), (x0, y1 - 1, x1, y1 + 1)]
         tube = self.tube_band(view, rows, scale)
+        self.say("point numbers")
         self.quiet(True)
         self.place_point_notes(lw, rows, view, lambda points, texts: self.clear_labels(
             points, texts, NOTE_TEXT_SIZE, tube, blocked, (5.0, 5.0, w - 5.0, h - 5.0)))
         self.lap("numbers")
+        self.say("centerlines")
         try:
             self._view_lines += self.add_centerlines(view, rows, axes, scale)
         except Exception as ex:
@@ -5096,6 +5119,41 @@ class Deep_test:
             except Exception as ex:
                 self.log(f"[display] {ex}")
 
+    STEPS_AUTO = ("searching the tube and fittings", "reading the tube", "model points", "table", "view",
+                  "point numbers", "centerlines", "finishing")
+    STEPS_MANUAL = ("reading the tube", "model points", "point numbers", "table", "finishing")
+
+    def say(self, step, detail=""):
+        # Kullanıcı NX'i takıldı sanmasın: mesaj satırına çalışılan adımı yazar. Yalnız Apply sırasında
+        # çalışır; mesaj yazılamazsa iş etkilenmez
+        steps = self.__dict__.get("_steps")
+        if not steps:
+            return
+        step = step or self.__dict__.get("_step")
+        now = time.perf_counter()
+        if step == self.__dict__.get("_step") and now - self.__dict__.get("_said_at", 0.0) < 0.2:
+            return                                       # aynı adımın ayrıntısı en çok saniyede 5 kez
+        self._step, self._said_at = step, now
+        where = f"step {steps.index(step) + 1} of {len(steps)}: {step}" if step in steps else str(step)
+        self.show_status(f"tube_c is working, please wait - {where}{detail}")
+
+    def say_end(self, ok):
+        # Adım mesajını kaldırır, sonucu yazar
+        if not self.__dict__.get("_steps"):
+            return
+        self._steps = self._step = None
+        total = f"{sum(t for _, t in self.__dict__.get('_laps') or []):.1f}".replace(".", ",")
+        self.show_status("", f"tube_c: finished in {total} s" if ok else "tube_c: stopped, nothing was created")
+
+    def show_status(self, prompt, status=None):
+        try:
+            self.ufs.Ui.SetPrompt(prompt)
+            self.ufs.Ui.SetStatus(prompt if status is None else status)
+        except Exception as ex:
+            if not self.__dict__.get("_status_failed"):
+                self._status_failed = True
+                self.log(f"[status] {ex}")
+
     def time_line(self):
         laps = self.__dict__.get("_laps") or []
         one = lambda v: f"{v:.1f}".replace(".", ",")
@@ -5108,6 +5166,9 @@ class Deep_test:
         done = [self._v(r["abs"]) for r in rows]
         if auto and done == getattr(self, "_auto_done", None):
             # Apply'dan sonra OK: aynı resim üst üste ikinci kez oluşmasın
+            if self.__dict__.get("_steps"):
+                self._steps = None
+                self.show_status("")
             if not getattr(self, "_closing", False):
                 self.theUI.NXMessageBox.Show("Tube Drawing", NXOpen.NXMessageBox.DialogType.Information,
                                              "The drawing of this tube has just been created. Nothing was created "
@@ -5135,6 +5196,7 @@ class Deep_test:
 
             # Numaralardan önce: P notları bu noktalara bağlanır
             self.lap("sheet and listing")
+            self.say("model points")
             self._points_text = self.save_model_points(rows)
             self.lap("model points")
             self._loose_notes, self._view_lines = [], []
@@ -5144,16 +5206,19 @@ class Deep_test:
                 note_view, table_size = self.create_drawing(lw, rows, rules)
             else:
                 notes_on = self.toggle_value(self.noteToggle, self.toggle0.Value)
+                self.say("point numbers")
                 self.quiet(True)
                 note_view = self.place_point_notes(lw, rows) if notes_on else None
                 self.lap("numbers")
                 table_size = None
                 if self.toggle0.Value == True:
+                    self.say("table")
                     table_size = self.create_coordinate_table(lw, rows, rules)
                     self.quiet(False)
                     self.lap("table")
                     self._csys_saved = self.save_auto_csys()
 
+            self.say("finishing")
             self._view_lines += self.move_datums(datums, auto)
             self.redraw()
 
@@ -5173,6 +5238,7 @@ class Deep_test:
             self.write_summary(lw, len(rows), notes_on, note_view, summary_rules, table_size)
             self.lap("other")
             lw.WriteLine(self.time_line())
+            self.say_end(True)
             if auto:
                 self._auto_done = done
 
@@ -5185,6 +5251,7 @@ class Deep_test:
             except Exception:
                 undo_msg = "Automatic undo failed. Use Ctrl+Z to undo."
             self.redraw()
+            self.say_end(False)
             self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error,
                                          str(ex) + "\n\n" + undo_msg)
             return 1

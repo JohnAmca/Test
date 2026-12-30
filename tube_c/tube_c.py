@@ -459,6 +459,9 @@
 # v1.55 2026-12-30  Apply çalışırken NX'in mesaj satırında (prompt ve status alanı) hangi adımda
 #                   olduğu yazar: "tube_c is working, please wait - step 4 of 8: table" (say, say_end;
 #                   UF Ui.SetPrompt / SetStatus). Bitince süre, hata olursa "stopped" yazılır.
+# v1.56 2026-12-30  "Sheet and Views" sekmesine "P1 at the Other End" (DLX: otherEnd). Açıkken otomatik
+#                   resimde P1 ve koordinat düzlemi, programın seçeceği ucun karşısındaki uca konur
+#                   (tek boru ve kaynaklı takım). Dialog her açılışta kapalı gelir.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -478,7 +481,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.55"
+VERSION = "v1.56"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -666,6 +669,7 @@ class Deep_test:
             self.sheetSize = self.find_optional("sheetSize")
             self.sheetScale = self.find_optional("sheetScale")
             self.readTables = self.find_optional("readTables")     # v1.44: tablo okuma düğmesi
+            self.otherEnd = self.find_optional("otherEnd")         # v1.56: P1 karşı uçta
             self.excelButton = self.find_optional("excelButton")   # v1.17: anında Excel'de aç
             # Sıra düğmeleri (DLX'te varsa)
             self.btnUp = self.find_optional("btnUp")
@@ -687,6 +691,8 @@ class Deep_test:
             # bir önceki çalıştırmanın değerini initialize_cb'den SONRA geri yüklüyor
             if self.string0 is not None:
                 self.string0.Value = VERSION
+            if getattr(self, "otherEnd", None) is not None:
+                self.otherEnd.Value = False      # önceki parçadan açık kalmasın
             # Tree List ancak dialog göründükten sonra düzenlenebilir
             self.setup_point_list()
             self.refresh_point_list()
@@ -737,6 +743,7 @@ class Deep_test:
         self._laps = []
         self.lap()
         self._steps, self._step = (self.STEPS_AUTO if auto else self.STEPS_MANUAL), None
+        self._other_end = bool(auto and self.toggle_value(getattr(self, "otherEnd", None), False))
         self.say("searching the tube and fittings" if auto else "reading the tube")
         try:
             found = self.find_tube_and_fittings() if auto else []
@@ -777,6 +784,7 @@ class Deep_test:
             self.theUI.NXMessageBox.Show("Block Styler", NXOpen.NXMessageBox.DialogType.Error, str(ex))
         finally:
             self._steps = None
+            self._other_end = False
             self._found = None
             self.show_sheet_info()
 
@@ -2562,6 +2570,8 @@ class Deep_test:
             o = self._v(origin)
             near = lambda seq: min(self._dist(q["p"], o) for q in lead(seq))
             self._table_reversed = near(items[::-1]) < near(items)
+            if self.__dict__.get("_other_end"):
+                self._start_note = self.OTHER_END_UNUSED
         else:
             o, side = self.auto_start_point(items, fit_objs, chain)
             self._table_reversed = side == "end"
@@ -3711,6 +3721,10 @@ class Deep_test:
                 f"P1 side: the end with the longer first straight ({self.fmt(max(a, b))} mm, "
                 f"other end {self.fmt(min(a, b))} mm)")
 
+    OTHER_END_NOTE = "P1 side: moved to the other end by the user ('P1 at the Other End')"
+    OTHER_END_UNUSED = ("WARNING: 'P1 at the Other End' was not used, because a CSYS is selected. P1 is the end "
+                        "nearest to the selected CSYS.")
+
     def auto_start_point(self, items, picked, chain):
         # CSYS yokken P1: menüden seçilen nokta > elle ilk seçilen nokta/fitting > ilk düz kısmı uzun uç.
         # items: zincir yönünde; picked: seçim sırasıyla noktalar. Dönüş: (P1, "start"/"end")
@@ -3731,6 +3745,8 @@ class Deep_test:
         side = chosen.get("side") or next((s for s in map(side_of, by_user) if s), None)
         if side is None:
             side, self._start_note = self.longer_side(chain)
+        if self.__dict__.get("_other_end"):
+            side, self._start_note = "end" if side == "start" else "start", self.OTHER_END_NOTE
         if outer.get(chosen.get("tag"), (None,))[0] == side:
             return outer[chosen["tag"]][1]["p"], side
         group = [outer[o.Tag][1] for o in picked if outer.get(o.Tag, (None,))[0] == side]
@@ -4585,12 +4601,16 @@ class Deep_test:
             o = self._v(origin)
             near = lambda seq: min(self._dist(q["p"], o) for q in lead(seq))
             back = near(items[::-1]) < near(items)
+            if self.__dict__.get("_other_end"):
+                self._start_note = self.OTHER_END_UNUSED
         else:
             a, b = self.first_straights(line[0]["chain"])[0], self.first_straights(line[-1]["chain"])[1]
             back = b > a + 0.5
             self._start_note = f"P1 side: the end with the longer first straight ({self.fmt(max(a, b))} mm, " \
                 f"other end {self.fmt(min(a, b))} mm)" if abs(a - b) >= 0.5 else \
                 f"P1 side: both first straights are equal ({self.fmt(a)} mm). Check that this is the correct end."
+            if self.__dict__.get("_other_end"):
+                back, self._start_note = not back, self.OTHER_END_NOTE
         self._table_reversed = back
         if back:
             items.reverse()
@@ -4698,6 +4718,8 @@ class Deep_test:
                 hits, loose, reasons = self.fittings_at_ends(chain, ends, bodies, tube, od, bore)
         lines = [f"Found automatically: tube {name}"] if name else []
         first = (getattr(self, "auto_start", None) or {}).get("side") or self.longer_side(chain)[0]
+        if self.__dict__.get("_other_end"):
+            first = "end" if first == "start" else "start"
         for side in ("start", "end"):
             where = "P1 side" if side == first else "last point side"
             if len(hits[side]) > 1:

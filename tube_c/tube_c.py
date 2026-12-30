@@ -442,6 +442,13 @@
 # v1.52 2026-12-30  Kaynaklı takımda ara fittingin (T vb.) açıktaki ağızları da tabloya girer:
 #                   iki kaynak ucunun arasına, kendi P numarasıyla. Ağız eksenine merkez
 #                   çizgisi atılır. Bulunamayan ağzın sebebi Listing'e yazılır.
+# v1.53 2026-12-30  Dialog model ekranındayken açıldıysa (CSYS'yi modelde seçmek için) Apply
+#                   "No drawing sheet is open" deyip duruyordu. Artık sheet'i program açar:
+#                   part'ta tek sheet varsa onu, birden fazlaysa görünümü olmayan tek sheet'i
+#                   (pick_sheet). Kararsızsa sheet adlarını yazıp durur.
+#                   - P1 tüp ekseninde değilse (dirsek, yandan ağızlı fitting) otomatik CSYS
+#                     eğik çıkıyordu (X, P1'den ilk büküme). Artık orijin yine P1, ama yönler
+#                     tüpün ucundan hesaplanır: X tüpün ilk düz kısmına paralel.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -460,7 +467,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.52"
+VERSION = "v1.53"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -2543,8 +2550,11 @@ class Deep_test:
         last = next(k for k in range(len(items) - 1, -1, -1) if items[k]["kind"] == "uc" or
                     (items[k]["kind"] == "fit" and items[k].get("port") is None and not items[k].get("side")))
         used = [0] + [k for k, q in enumerate(items) if q["kind"] == "kose"] + [last]
+        # P1 tüp ekseninde değilse yönler tüpün ucundan (ilk "uc") hesaplanır
+        first = next(k for k, q in enumerate(items) if q["kind"] == "uc")
+        start = (items[first]["p"], first + 1) if items[0].get("port") else None
         origin, orientation = self.use_auto_csys(origin, orientation, [items[k]["p"] for k in used],
-                                                 [k + 1 for k in used])
+                                                 [k + 1 for k in used], start)
         rows = []
         for q in items:
             abs_pt = NXOpen.Point3d(*q["p"])
@@ -2577,10 +2587,9 @@ class Deep_test:
         report += ["Warning " + w for w in warns]
         report += fitting_report
         self._source_notes = list(fitting_notes)
-        if self._auto_csys and rows[0].get("port"):
-            self._source_notes.append(f"WARNING: P1 is not on the tube axis. The automatic +X points from P1 to "
-                                      f"P{self._auto_csys['a']} and is NOT parallel to the tube. Check the axes on "
-                                      "the screen, or select a CSYS.")
+        if self._auto_csys and self._auto_csys["start"]:
+            self._source_notes.append("P1 is not on the tube axis: the origin is P1, the automatic +X is parallel to the "
+                                      f"tube (P{self._auto_csys['start']} to P{self._auto_csys['a']}).")
         cand = getattr(self, "_faz3_sel", None)
         if cand:
             self._source_notes += [n for n in (cand.get("note"), self.check_tube_ends(chain, rows, cand)) if n]
@@ -3636,17 +3645,19 @@ class Deep_test:
             y, z = cls._mul(y, -1), cls._mul(z, -1)
         return x, y, z, a, b
 
-    def use_auto_csys(self, origin, orientation, pts, numbers):
+    def use_auto_csys(self, origin, orientation, pts, numbers, start=None):
         # CSYS seçiliyse aynen döner. Değilse pts'ten hesaplar; hesaplanamazsa (None, None).
         # numbers: pts'teki noktaların tablo numaraları
+        # start: P1 tüp ekseninde değilse tüpün ucu (nokta, numara). Orijin P1'de kalır, yönler tüpün ucundan
         self._auto_csys = None
         if origin is None:
-            got = self.axes_from_points(pts, getattr(self, "auto_flip", False)) if len(pts) > 2 else None
+            way, no = (pts, numbers) if start is None else ([start[0]] + list(pts[1:]), [start[1]] + list(numbers[1:]))
+            got = self.axes_from_points(way, getattr(self, "auto_flip", False)) if len(way) > 2 else None
             if got:
                 x, y, z, a, b = got
                 origin, orientation = NXOpen.Point3d(*pts[0]), CsysAxes(x, y, z)
                 self._auto_csys = {"p": tuple(pts[0]), "axes": (("X", x), ("Y", y), ("Z", z)),
-                                   "a": numbers[a], "b": numbers[b],
+                                   "a": no[a], "b": no[b], "start": None if start is None else start[1],
                                    "reach": max(self._dist(p, pts[0]) for p in pts)}
         self._csys_missing = origin is None
         return origin, orientation
@@ -3709,6 +3720,11 @@ class Deep_test:
         # Listing ve Excel için: tablo hangi CSYS'ye göre
         cs = getattr(self, "_auto_csys", None)
         if cs:
+            if cs.get("start"):
+                return (f"automatic: origin P1, +X parallel to the tube (P{cs['start']} to P{cs['a']}), XY plane parallel "
+                        f"to P{cs['start']}, P{cs['a']} and P{cs['b']}" +
+                        (", Z flipped by the user" if getattr(self, "auto_flip", False) else "") +
+                        (" (the selected CSYS was not used)" if self.__dict__.get("_csys_ignored") else ""))
             side = "-Y side (Z flipped by the user)" if getattr(self, "auto_flip", False) else "+Y side"
             return (f"automatic: origin P1, +X from P1 to P{cs['a']}, XY plane through P1, P{cs['a']} and "
                     f"P{cs['b']}, P{cs['b']} on the {side}" +
@@ -3793,10 +3809,26 @@ class Deep_test:
     #   Görünüm, elle yapılan "Base View > Orient View Tool" işleminin aynısıdır:
     #     bize bakan yön (Normal Direction) = CSYS'nin Z'si, sağa bakan yön = CSYS'nin X'i
     # ==================================================================
+    def pick_sheet(self):
+        # Hiç sheet açık değilken kullanılacak sheet. Dönüş: (sheet veya None, bulunamadıysa mesaj)
+        sheets = list(self.workPart.DrawingSheets)
+        if not sheets:
+            return None, "This part has no drawing sheet. Create the sheet in Drafting first."
+        if len(sheets) == 1:
+            return sheets[0], None
+        empty = [s for s in sheets if not list(s.GetDraftingViews())]
+        if len(empty) == 1:
+            return empty[0], None
+        return None, ("No drawing sheet is open and the part has several sheets: " +
+                      ", ".join(s.Name for s in sheets) + ".\nOpen the one you want in Drafting first.")
+
     def show_model_if_empty(self):
         # Sheet'te hiç görünüm yoksa tüp ekranda görünmez, seçilemez: modeli göster
         try:
             sheet = self.workPart.DrawingSheets.CurrentDrawingSheet
+            if sheet is None and self.__dict__.get("_sheet") is None:
+                self._sheet = self.pick_sheet()[0]       # dialog model ekranında açıldı: Apply'da bu sheet açılır
+                self.show_sheet_info()
             if sheet is not None and self.on_drawing() and not list(sheet.GetDraftingViews()):
                 self._sheet = sheet
                 self.ufs.Draw.SetDisplayState(1)
@@ -3813,11 +3845,21 @@ class Deep_test:
             except Exception:
                 pass
         sheet = self.workPart.DrawingSheets.CurrentDrawingSheet
-        if sheet is None and getattr(self, "_sheet", None) is not None:
-            sheet = self._sheet
-            sheet.Open()
         if sheet is None:
-            raise Exception("No drawing sheet is open. Open the sheet in Drafting first.")
+            sheet, why = self.__dict__.get("_sheet"), None
+            if sheet is None:
+                sheet, why = self.pick_sheet()
+            if sheet is None:
+                raise Exception(why)
+            try:
+                sheet.Open()
+            except Exception as ex:
+                raise Exception(f"The sheet {sheet.Name} could not be opened: {ex}.\nSwitch to Drafting and try again.")
+            if not self.on_drawing():
+                try:
+                    self.ufs.Draw.SetDisplayState(2)
+                except Exception:
+                    pass
         self._model_shown = False
         return sheet
 
@@ -4520,8 +4562,11 @@ class Deep_test:
                 next((k for k, q in enumerate(head) if q.get("port") is None), 0)
             items.insert(0, items.pop(k))
         used = [k for k, q in enumerate(items) if k == 0 or (q.get("port") is None and not q.get("side"))]
+        # P1 tüp ekseninde değilse yönler tüpün ucundan (ilk "uc") hesaplanır
+        first = next(k for k, q in enumerate(items) if q["kind"] == "uc")
+        start = (items[first]["p"], first + 1) if items[0].get("port") else None
         origin, orientation = self.use_auto_csys(origin, orientation, [items[k]["p"] for k in used],
-                                                 [k + 1 for k in used])
+                                                 [k + 1 for k in used], start)
         rows = []
         for q in items:
             abs_pt = NXOpen.Point3d(*q["p"])
@@ -4551,9 +4596,9 @@ class Deep_test:
         report.append("Automatic reference (tube ends welded to a fitting): " +
                       ", ".join(f"P{k}" for k, r in enumerate(rows, 1) if r["default"] == "ref"))
         self._source_notes = notes + extra
-        if self._auto_csys and rows[0].get("port"):
-            self._source_notes.append("WARNING: P1 is not on the tube axis. The automatic +X is NOT parallel to the "
-                                      "tube. Check the axes, or select a CSYS.")
+        if self._auto_csys and self._auto_csys["start"]:
+            self._source_notes.append("P1 is not on the tube axis: the origin is P1, the automatic +X is parallel to the "
+                                      f"tube (P{self._auto_csys['start']} to P{self._auto_csys['a']}).")
         self._faz3_sel = line[0]["cand"]
         return rows, report + self._source_notes
 

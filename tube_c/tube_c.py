@@ -467,6 +467,8 @@
 #                   - Kollar eşitse, ortak boru belli değilse veya birden fazla dallanma varsa
 #                     program tahmin etmez: borular "Tube Body"de numara sırasıyla seçilir.
 #                   - "Tube Body" çoklu seçim oldu (DLX). Birden fazla boru yalnız ikinci sekmede.
+# v1.58 2026-12-30  Dallı hatta tablo altı not ve Listing, en kısa mesafeyi P1'den her dalın son
+#                   noktasına ayrı ayrı yazar (line_ends).
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -486,7 +488,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.57"
+VERSION = "v1.58"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -4808,6 +4810,9 @@ class Deep_test:
                          "radius": q["r"], "obj": q.get("obj"), "kind": q["kind"], "default": q["default"],
                          "port": q.get("port"), "seg": q.get("seg"), "side": q.get("side"), "away": q.get("away"),
                          "manual": None, "tube": q["tube"], "joint": q.get("joint", False)})
+        for i, t in enumerate(line):                     # dalların son noktaları (en kısa mesafe notu)
+            if tree and not t["kids"]:
+                [r for r in rows if r["tube"] == i and not r["joint"]][-1]["line_end"] = True
         branches = sum(max(0, t["kids"] - 1) for t in line)
         report = [f"Welded assembly: {len(line)} tubes " + ("in one line" if not branches else "in a branched line") +
                   f" -> {len(rows)} points"]
@@ -5471,10 +5476,13 @@ class Deep_test:
             lw.WriteLine(sep.join([f"P{index}", self.fmt(x), self.fmt(y), self.fmt(z),
                                    self.radius_text(index, rules, r["radius"])]))
         if rows:
-            (x1, y1, z1), (x2, y2, z2) = rows[0]["local"], rows[-1]["local"]
-            end_to_end = ((x2 - x1) ** 2 + (y2 - y1) ** 2 + (z2 - z1) ** 2) ** 0.5
             lw.WriteLine("-" * 45)
-            lw.WriteLine("{:<5}{:<10.2f}".format("End to End= ", end_to_end).replace(".", ","))
+            ends = self.line_ends(rows)
+            for i in ends:
+                (x1, y1, z1), (x2, y2, z2) = rows[0]["local"], rows[i - 1]["local"]
+                end_to_end = ((x2 - x1) ** 2 + (y2 - y1) ** 2 + (z2 - z1) ** 2) ** 0.5
+                name = f"End to End P1-P{i}= " if len(ends) > 1 else "End to End= "
+                lw.WriteLine("{:<5}{:<10.2f}".format(name, end_to_end).replace(".", ","))
 
     def place_point_notes(self, lw, rows, view=None, layout=None):
         # Noktalara P1, P2... numaralarını yazar; kullanılan view'u döndürür
@@ -5604,14 +5612,20 @@ class Deep_test:
                                     "p2": planes[axis[0]], "p3": planes[other]}
         return None
 
+    @staticmethod
+    def line_ends(rows):
+        # P1'den en kısa mesafesi yazılacak noktalar: dallı hatta her dalın sonu, yoksa son nokta
+        return [i for i, r in enumerate(rows, 1) if r.get("line_end")] or [len(rows)]
+
     def table_note_lines(self, rows, rules):
         # Notun satırları (NX biçim kodlarıyla). Dönüş: (satırlar, düzlem bilgisi veya None)
         mark = lambda i: f"<C{TABLE_NOTE_POINT_SCALE:g}>P{i}<C>"
-        dist = self._dist(self._v(rows[0]["abs"]), self._v(rows[-1]["abs"]))
-        if self.part_is_inch(self.__dict__.get("workPart")):
-            dist *= 25.4
-        values = {"first": mark(1), "last": mark(len(rows)), "dist": self.fmt(dist)}
-        lines = [t.format(**values) for t in TABLE_NOTE_DISTANCE]
+        k = 25.4 if self.part_is_inch(self.__dict__.get("workPart")) else 1.0
+        lines = []
+        for i in self.line_ends(rows):
+            dist = self._dist(self._v(rows[0]["abs"]), self._v(rows[i - 1]["abs"])) * k
+            values = {"first": mark(1), "last": mark(i), "dist": self.fmt(dist)}
+            lines += ([""] if lines else []) + [t.format(**values) for t in TABLE_NOTE_DISTANCE]
         found = self.find_planes(rows, rules)
         if found:
             values.update({k: mark(v) if isinstance(v, int) else v for k, v in found.items()})

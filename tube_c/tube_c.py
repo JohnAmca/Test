@@ -426,6 +426,15 @@
 #                     daireden bulunur, UYARI yazılır.
 #                   - Kendi halka yüzü olan ağız, yanındaki daha büyük ağız yüzünden elenmez.
 #                   - Port sayılmayan eksenler sebebiyle Listing'e yazılır.
+# v1.50 2026-12-30  Kaynaklı takım tablosu (ikinci sekme, hiçbir şey seçilmeden Apply):
+#                   - Birden fazla tüp varsa ve ara fittinglerle uç uca bağlılarsa bütün
+#                     hat tek tabloda, tek koordinat düzleminde (find_weld_line,
+#                     build_weld_rows). Tek tüp seçilirse eskisi gibi o tüpün tablosu.
+#                   - Noktalar hat boyunca: uç fittingin ağzı, tüp uçları, bükümler, ara
+#                     kaynak uçları (referans). P1 kuralı hattın iki ucuna uygulanır.
+#                   - Dallanma (T), kapalı hat veya bağlı olmayan tüp varsa durur, yazar.
+#                   - TUBE INFO ve merkez çizgileri her tüp için ayrı. Excel düğmesi (ilk
+#                     sekme) şimdilik yalnız seçili tek tüp için.
 # =====================================================================
 
 import NXOpen.BlockStyler
@@ -444,7 +453,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.49"
+VERSION = "v1.50"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -704,11 +713,13 @@ class Deep_test:
             # Faz 3 (gövde) veya Faz 2 (path eğrileri): noktalar eğrilerden hesaplanır
             curves, phase = self.source_curves() if self.is_faz2() else ([], None)
             origin, orientation = self.get_csys()      # seçilmediyse (None, None): otomatik hesaplanır
+            weld = bool((self.__dict__.get("_found") or {}).get("line"))
             if curves:
-                rows, report = self.build_rows_from_curves(curves, origin, orientation, self.get_ordered_points())
+                rows, report = self.build_weld_rows(origin, orientation) if weld else \
+                    self.build_rows_from_curves(curves, origin, orientation, self.get_ordered_points())
                 if self._csys_missing:
                     raise Exception(self.csys_help())
-                if phase == "Phase 3":
+                if phase == "Phase 3" and not weld:
                     report[0] = report[0].replace("Phase 2 (path)", "Phase 3 (tube body)")
                     if self._faz3_unit_note:
                         report.insert(1, self._faz3_unit_note)
@@ -3095,10 +3106,10 @@ class Deep_test:
         self._port_notes = (skipped, [w for w in rounded if any(q["what"] == w for q in ports)])
         return side, gap, [q["p"] for q in ports]
 
-    def ports_of_fittings(self, chain, picked):
+    def ports_of_fittings(self, chain, picked, bodies=None):
         # Seçilen bütün fittingler. Dönüş: (FittingPort listesi, rapor satırları, uyarılar)
         found, report, notes = [], [], []
-        bodies = self.selected_fittings()
+        bodies = self.selected_fittings() if bodies is None else bodies
         if not bodies:
             return found, report, notes
         bore, cand = 0.0, getattr(self, "_faz3_sel", None)
@@ -3250,16 +3261,20 @@ class Deep_test:
         lw.WriteLine("=" * 45)
         lw.WriteLine("TUBE INFO")
         lw.WriteLine("=" * 45)
-        for name, val in self.tube_info_rows(info):
-            text = val if isinstance(val, str) else self.fmt(val)
-            if name.startswith(self.INCH_ROWS):
-                text += " " + self.inch_text(val)
-            lw.WriteLine(f"{name:<18}: " + text.rstrip())
-        sep = LISTING_SEPARATOR
-        lw.WriteLine(sep.join(["Bend", "Angle (deg)", "R", "Straight before", "Straight after"]))
-        for k, b in enumerate(info["bends"]):
-            lw.WriteLine(sep.join([f"P{b['point']}"] + [self.fmt(v) for v in (
-                b["angle"], b["r"], info["straights"][k], info["straights"][k + 1])]))
+        for part in info.get("tubes") or [info]:         # kaynaklı takımda her tüp ayrı
+            if part.get("name"):
+                lw.WriteLine("-" * 45)
+                lw.WriteLine(part["name"])
+            for name, val in self.tube_info_rows(part):
+                text = val if isinstance(val, str) else self.fmt(val)
+                if name.startswith(self.INCH_ROWS):
+                    text += " " + self.inch_text(val)
+                lw.WriteLine(f"{name:<18}: " + text.rstrip())
+            sep = LISTING_SEPARATOR
+            lw.WriteLine(sep.join(["Bend", "Angle (deg)", "R", "Straight before", "Straight after"]))
+            for k, b in enumerate(part["bends"]):
+                lw.WriteLine(sep.join([f"P{b['point']}"] + [self.fmt(v) for v in (
+                    b["angle"], b["r"], part["straights"][k], part["straights"][k + 1])]))
 
     def check_tube_units(self, body, curves):
         # Tüp part'ının birimi çizimden farklıysa: NX eğrileri hangi birimde verdi?
@@ -3499,12 +3514,13 @@ class Deep_test:
             ])
         info = self.info_of_rows(rows)
         if info:
-            data += [[], [("b", "TUBE INFO")]]
-            data += [[("b", name), val, self.inch_text(val) if name.startswith(self.INCH_ROWS) else None]
-                     for name, val in self.tube_info_rows(info)]
-            data += [[], [("h", t) for t in ("Bend", "Angle (deg)", "R", "Straight before", "Straight after")]]
-            data += [[("t", f"P{b['point']}"), b["angle"], b["r"], info["straights"][k], info["straights"][k + 1]]
-                     for k, b in enumerate(info["bends"])]
+            for part in info.get("tubes") or [info]:
+                data += [[], [("b", "TUBE INFO" + (" - " + part["name"] if part.get("name") else ""))]]
+                data += [[("b", name), val, self.inch_text(val) if name.startswith(self.INCH_ROWS) else None]
+                         for name, val in self.tube_info_rows(part)]
+                data += [[], [("h", t) for t in ("Bend", "Angle (deg)", "R", "Straight before", "Straight after")]]
+                data += [[("t", f"P{b['point']}"), b["angle"], b["r"], part["straights"][k], part["straights"][k + 1]]
+                         for k, b in enumerate(part["bends"])]
         widths = [24, 24, 13, 11, 11, 11, 11, 10, 12, 12, 15, 15, 15, 15]
         return self.write_xlsx(path, "Coordinates", data, widths)
 
@@ -4316,6 +4332,208 @@ class Deep_test:
                 reasons[side].append(f"{part_name}: {self.fmt(gap)} mm away from the tube end")
         return hits, loose, reasons
 
+    def find_weld_line(self, bodies, tubes):
+        # Birden fazla tüp: ara fittinglerle uç uca bağlı tek bir hat mı?
+        # Hat self._found["line"]'a yazılır: [{"tube", "name", "chain" (hat yönünde), "cand", "joint"}]
+        # joint: bu tüpten sonraki ara fittingin adı (doğrudan kaynakta None). Dönüş: Listing satırları
+        names = ", ".join(t[2] for t in tubes)
+        help_text = "\nFor the table of a single tube, select it in 'Tube Body'."
+        tags = {t[0].Tag for t in tubes}
+        user = self.selected_fittings()
+        pool = [(b, None, f"Fitting {k}") for k, b in enumerate(user, 1)] if user else \
+            [x for x in bodies if x[0].Tag not in tags]
+        read, lines, ends = [], [f"Welded assembly: {len(tubes)} tubes found: {names}"], []
+        for i, (body, _, name) in enumerate(tubes):
+            self._found = {"tube": body, "fittings": []}
+            try:
+                chain = self.chain_segments(self.segments_for(self.source_curves()[0]))
+            except Exception as ex:
+                raise Exception(f"{len(tubes)} tubes were found: {names}.\n{name} could not be read: {ex}" + help_text)
+            cand = self._faz3_sel
+            od, inner, _ = self.tube_diameters(chain, cand)
+            od = od or 25.0
+            points = {"start": chain[0]["p0"], "end": chain[-1]["p1"]}
+            hits, loose, reasons = self.fittings_at_ends(chain, points, pool, body, od, (inner or 0.8 * od) / 2)
+            read.append({"tube": body, "name": name, "chain": chain, "cand": cand})
+            for side in ("start", "end"):
+                ends.append({"tube": i, "side": side, "p": points[side], "hits": hits[side] or
+                             ([loose[side][0][1:]] if len(loose[side]) == 1 else []),
+                             "gap": loose[side][0][0] if not hits[side] and len(loose[side]) == 1 else 0.0,
+                             "reasons": reasons[side]})
+        self._found = None
+        # Aynı uca değen birden çok parça: iki tüpü bağlayan seçilir
+        users = {}
+        for e in ends:
+            for body, _ in e["hits"]:
+                users.setdefault(body.Tag, set()).add((e["tube"], e["side"]))
+        for e in ends:
+            if len(e["hits"]) > 1:
+                joining = [h for h in e["hits"] if len(users[h[0].Tag]) > 1]
+                if len(joining) != 1:
+                    raise Exception(f"More than one part touches the tube end at {self.fmt_pt(e['p'])}: " +
+                                    ", ".join(n for _, n in e["hits"]) + ".\nSelect all the fittings of the "
+                                    "assembly in 'Fitting Bodies'." + help_text)
+                e["hits"] = joining
+            e["fit"] = e["hits"][0] if e["hits"] else None
+        # Bağlantılar: aynı fittinge kaynaklı veya doğrudan uç uca duran tüp uçları
+        def joined(e):
+            same = [f for f in ends if f is not e and
+                    ((e["fit"] and f["fit"] and e["fit"][0].Tag == f["fit"][0].Tag) or
+                     (f["tube"] != e["tube"] and self._dist(e["p"], f["p"]) <= self.WELD_GAP))]
+            if len(same) > 1:
+                raise Exception(f"The line branches at {e['fit'][1] if e['fit'] else self.fmt_pt(e['p'])}: "
+                                f"{len(same) + 1} tube ends meet there. A branched assembly is not supported yet." +
+                                help_text)
+            return same[0] if same else None
+        for e in ends:
+            e["next"] = joined(e)
+        other = lambda e: next(f for f in ends if f["tube"] == e["tube"] and f is not e)
+        free = [e for e in ends if e["next"] is None]
+        if not free:
+            raise Exception(f"The tubes form a closed line: {names}. P1 cannot be chosen." + help_text)
+        line, e = [], free[0]
+        first = e
+        while e is not None:
+            t, out = read[e["tube"]], other(e)
+            if e["side"] == "end":                       # hat yönünde çevir
+                t["chain"] = [self._flip(g) for g in reversed(t["chain"])]
+            line.append(t)
+            last, e = out, out["next"]
+            t["joint"] = (out["fit"][1] if out["fit"] else None) if e is not None else None
+            t["joint_body"] = out["fit"][0] if e is not None and out["fit"] else None
+            if e is not None and max(out["gap"], e["gap"]) > 0:
+                lines.append(f"WARNING: fitting {t['joint']} was used although it is "
+                             f"{self.fmt(max(out['gap'], e['gap']))} mm away from a tube end. Check it.")
+        if len(line) < len(tubes):
+            alone = ", ".join(t["name"] for t in read if t not in line)
+            raise Exception(f"{len(tubes)} tubes were found, but they are not all connected.\nConnected: " +
+                            ", ".join(t["name"] for t in line) + f"\nNot connected: {alone}" + help_text)
+        for e, where in ((first, "first"), (last, "last")):
+            if e["fit"]:
+                lines.append(f"Found automatically: fitting {e['fit'][1]} ({where} end of the line)")
+                if e["gap"]:
+                    lines.append(f"WARNING: fitting {e['fit'][1]} is {self.fmt(e['gap'])} mm away from the tube end. Check it.")
+            else:
+                lines.append(f"WARNING: No fitting was found at the tube end {self.fmt_pt(e['p'])}. "
+                             "The tube end itself is used there.")
+                lines += ["   Not used: " + t for t in e["reasons"] + getattr(self, "_unread_parts", [])]
+        fits = [b for b in [first["fit"] and first["fit"][0]] + [t["joint_body"] for t in line] +
+                [last["fit"] and last["fit"][0]] if b]
+        self._found = {"tube": line[0]["tube"], "fittings": fits, "line": line,
+                       "outer": [f["fit"][0] if f["fit"] else None for f in (first, last)]}
+        return lines
+
+    def build_weld_rows(self, origin, orientation):
+        # KAYNAK: kaynaklı takım. Hat boyunca bütün noktalar tek listede. Dönüş: (rows, rapor satırları)
+        line, outer = self._found["line"], list(self._found["outer"])
+        self._start_note, notes, items, extra = None, [], [], []
+        for i, t in enumerate(line):
+            self._faz3_sel = t["cand"]
+            pts, warns = self.path_points(t["chain"])
+            fits = [b for b, here in ((outer[0], i == 0), (outer[1], i == len(line) - 1)) if b is not None and here]
+            found, _, fit_notes = self.ports_of_fittings(t["chain"], [], fits)
+            got, fit_warns = self.merge_fit_points(t["chain"], pts, [self._v(f.Coordinates) for f in found], found, None,
+                                                   [f.side for f in found])
+            notes += fit_notes + ["Warning " + w for w in warns + fit_warns]
+            for q in got:
+                q["tube"] = i
+            uc = [q for q in got if q["kind"] == "uc"]
+            if i > 0:
+                uc[0]["default"] = "ref"                 # ara kaynak uçları referans
+            if i < len(line) - 1:
+                uc[-1]["default"] = "ref"
+            if items and self._dist(items[-1]["p"], uc[0]["p"]) <= self.PATH_TOL:
+                got.remove(uc[0])                        # doğrudan kaynak: ortak nokta bir kez
+            items += got
+            if t["joint_body"] is not None:              # ara fittingin tüplere bağlı olmayan ağızları
+                od, inner, _ = self.tube_diameters(t["chain"], t["cand"])
+                ports = self.ports_of_fitting(t["chain"], self.fitting_data(t["joint_body"]),
+                                              (inner or 0.8 * (od or 25.0)) / 2)[2]
+                near = line[i + 1]["chain"][0]["p0"]
+                n = sum(1 for q in ports if self._dist(q, near) > max(self.WELD_GAP, (od or 25.0) / 2))
+                if n:
+                    extra.append(f"WARNING: {t['joint']}: {n} more opening(s) of this fitting are not in the table.")
+        # P1: seçili CSYS'nin orijinine yakın uç, yoksa ilk düz kısmı uzun olan uç
+        lead = lambda seq: seq[:next(k for k, q in enumerate(seq) if q["kind"] == "uc") + 1]
+        starts = [q["p"] for seq in (lead(items), lead(items[::-1])) for q in (seq[:-1] or seq)]
+        if not self.csys_fits(origin, starts):
+            origin = orientation = None
+        if origin is not None:
+            o = self._v(origin)
+            near = lambda seq: min(self._dist(q["p"], o) for q in lead(seq))
+            back = near(items[::-1]) < near(items)
+        else:
+            a, b = self.first_straights(line[0]["chain"])[0], self.first_straights(line[-1]["chain"])[1]
+            back = b > a + 0.5
+            self._start_note = f"P1 side: the end with the longer first straight ({self.fmt(max(a, b))} mm, " \
+                f"other end {self.fmt(min(a, b))} mm)" if abs(a - b) >= 0.5 else \
+                f"P1 side: both first straights are equal ({self.fmt(a)} mm). Check that this is the correct end."
+        self._table_reversed = back
+        if back:
+            items.reverse()
+            joints = [(t["joint"], t["joint_body"]) for t in line[:-1]][::-1] + [(None, None)]
+            line.reverse()
+            for i, t in enumerate(line):
+                t["chain"] = [self._flip(g) for g in reversed(t["chain"])]
+                t["joint"], t["joint_body"] = joints[i]
+            for q in items:
+                q["tube"] = len(line) - 1 - q["tube"]
+            outer.reverse()
+            self._found["outer"], self._found["tube"] = outer, line[0]["tube"]
+        head = lead(items)[:-1]
+        if head:
+            k = min(range(len(head)), key=lambda k: self._dist(head[k]["p"], o)) if origin is not None else \
+                next((k for k, q in enumerate(head) if q.get("port") is None), 0)
+            items.insert(0, items.pop(k))
+        used = [k for k, q in enumerate(items) if k == 0 or (q.get("port") is None and not q.get("side"))]
+        origin, orientation = self.use_auto_csys(origin, orientation, [items[k]["p"] for k in used],
+                                                 [k + 1 for k in used])
+        rows = []
+        for q in items:
+            abs_pt = NXOpen.Point3d(*q["p"])
+            loc = self.transform_point(abs_pt, origin, orientation) if origin is not None else abs_pt
+            rows.append({"abs": abs_pt, "local": (self.norm(loc.X), self.norm(loc.Y), self.norm(loc.Z)),
+                         "radius": q["r"], "obj": q.get("obj"), "kind": q["kind"], "default": q["default"],
+                         "port": q.get("port"), "seg": q.get("seg"), "side": q.get("side"), "away": q.get("away"),
+                         "manual": None, "tube": q["tube"]})
+        report = [f"Welded assembly: {len(line)} tubes in one line -> {len(rows)} points"]
+        infos = []
+        for i, t in enumerate(line):
+            mine = [k for k, r in enumerate(rows, 1) if r["tube"] == i]
+            text = f"   Tube {i + 1}: {t['name']}, P{mine[0]}-P{mine[-1]}"
+            if i < len(line) - 1:
+                text += f"; then {'fitting ' + t['joint'] if t['joint'] else 'welded directly to the next tube'}"
+            report.append(text)
+            notes += [n for n in (t["cand"].get("note"), self.check_tube_ends(t["chain"], rows, t["cand"])) if n]
+            info = self.tube_info(self.tube_rows(rows, i, t["chain"]), t["chain"], t["cand"])
+            for b in info["bends"]:
+                b["point"] = [k for k in mine if rows[k - 1]["kind"] == "kose"][info["bends"].index(b)]
+            infos.append(dict(info, name=f"Tube {i + 1}: {t['name']}"))
+        self._tube_info = dict(infos[0], od=max((i["od"] or 0.0 for i in infos)) or None, tubes=infos)
+        if self._start_note:
+            report.append(self._start_note)
+        report.append("Automatic reference (tube ends welded to a fitting): " +
+                      ", ".join(f"P{k}" for k, r in enumerate(rows, 1) if r["default"] == "ref"))
+        self._source_notes = notes + extra
+        if self._auto_csys and rows[0].get("port"):
+            self._source_notes.append("WARNING: P1 is not on the tube axis. The automatic +X is NOT parallel to the "
+                                      "tube. Check the axes, or select a CSYS.")
+        self._faz3_sel = line[0]["cand"]
+        return rows, report + self._source_notes
+
+    def tube_rows(self, rows, i, chain):
+        # Bir tüpün satırları; ortak kaynak noktası bir önceki tüpte duruyorsa başa eklenir
+        mine = [r for r in rows if r["tube"] == i]
+        if not any(r["kind"] == "uc" and self._dist(self._v(r["abs"]), chain[0]["p0"]) <= self.PATH_TOL for r in mine):
+            k = next((r for r in rows if r["kind"] == "uc" and
+                      self._dist(self._v(r["abs"]), chain[0]["p0"]) <= self.PATH_TOL), None)
+            mine = ([k] if k else []) + mine
+        elif not any(r["kind"] == "uc" and self._dist(self._v(r["abs"]), chain[-1]["p1"]) <= self.PATH_TOL for r in mine):
+            k = next((r for r in rows if r["kind"] == "uc" and
+                      self._dist(self._v(r["abs"]), chain[-1]["p1"]) <= self.PATH_TOL), None)
+            mine += [k] if k else []
+        return mine
+
     def find_tube_and_fittings(self):
         # Kullanıcının boş bıraktıklarını bulur; sonuç self._found'da durur. Dönüş: Listing satırları.
         # Kararsız kalırsa tahmin etmez, seçim ister.
@@ -4328,15 +4546,12 @@ class Deep_test:
         bodies = self.assembly_bodies()
         if tube is None:
             is_tube = lambda x: any(self._is_tube_feature(f) for f in x[1].GetFeatures())
+            bodies = self.assembly_bodies(load=True)    # kısmen yüklü part'ta Tube feature'ı görünmez
             tubes = [x for x in bodies if is_tube(x)]
-            if not tubes:                               # kısmen yüklü part'ta feature'lar görünmez
-                bodies = self.assembly_bodies(load=True)
-                tubes = [x for x in bodies if is_tube(x)]
             if not tubes:
                 raise Exception("No body with a Tube feature was found in this part. Select the tube in 'Tube Body'.")
             if len(tubes) > 1:
-                raise Exception(f"{len(tubes)} tubes were found: " + ", ".join(t[2] for t in tubes) +
-                                ".\nSelect the one for this drawing in 'Tube Body'.")
+                return self.find_weld_line(bodies, tubes)
             tube, name = tubes[0][0], tubes[0][2]
         self._found = {"tube": tube, "fittings": []}
         if chosen:                                      # fittingleri kullanıcı seçmiş
@@ -4646,7 +4861,16 @@ class Deep_test:
         body = self.selected_tube_body()
         if body is None:
             return ["Centerlines       : not created, a tube body (Phase 3) is needed"]
-        items, missing = self.centerline_items(body, self.selected_fittings(), rows, axes, scale)
+        line = (self.__dict__.get("_found") or {}).get("line")
+        if line:                                         # kaynaklı takım: her tüp kendi noktalarıyla
+            outer, items, missing, tubes = self._found["outer"], [], 0, [t["tube"] for t in line]
+            for i, t in enumerate(line):
+                fits = [b for b, here in ((outer[0], i == 0), (outer[1], i == len(line) - 1)) if b is not None and here]
+                got, miss = self.centerline_items(t["tube"], fits, self.tube_rows(rows, i, t["chain"]), axes, scale)
+                items, missing = items + got, missing + miss
+        else:
+            tubes = [body]
+            items, missing = self.centerline_items(body, self.selected_fittings(), rows, axes, scale)
         count, same, errors = 0, 0, []
         for cyl, want in items:
             try:
@@ -4655,7 +4879,7 @@ class Deep_test:
             except Exception as ex:
                 errors.append(str(ex))
         bends = 0
-        for face, ring in self.bend_faces(body) if CENTERLINE_BENDS else []:
+        for face, ring in ([f for b in tubes for f in self.bend_faces(b)] if CENTERLINE_BENDS else []):
             try:
                 self.add_centerline(view, face, ring, 0.0, 0.0)
                 bends += 1

@@ -2,6 +2,12 @@
 
 En yeni sürüm en üstte. Her sürümün kodu GitHub'da History ile görülebilir.
 
+## v1.64 (2026-12-31)
+
+Çifte gösterim yok: her noktanın asıl numarası tek görünüştedir. Ana görünüşte kapalı veya üst üste
+olan nokta orada parantezli, "(P8)", ek görünüşte "P8" yazılır. Ek görünüşte tekrar eden diğer noktalar
+(yalnız arası kısalmış olanlar) orada parantezlidir. Ek görünüş oluşmazsa ana görünüşteki numaralar normal kalır.
+
 ## v1.63 (2026-12-31)
 
 Ek görünüşler artık ana görünüşten üretilir (Projected View, add_projected_view): ana görünüşe bağlı ve

@@ -21,7 +21,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.63"
+VERSION = "v1.64"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -1844,6 +1844,10 @@ class Deep_test:
 
     # Seçili pointlere draft ortamında 1, 2, 3... notlarını atar
     # model_pt: noktanın MUTLAK koordinatı (point.Coordinates), CSYS'ye dönüştürülmüş değil
+    def note_text(self, index):
+        # Çifte gösterim olmaz: nokta başka görünüşte gösteriliyorsa numarası burada parantezli (referans)
+        return f"(P{index})" if index in (self.__dict__.get("_note_refs") or ()) else f"P{index}"
+
     def point_note(self, index, model_pt, view, offset_x=8.0, offset_y=8.0, note_xy=None):
         # Numarayı modeldeki TABLE_P noktasına bağlar; olmazsa sheet üzerindeki konuma koyar
         point = (self.__dict__.get("_note_points") or {}).get(index)
@@ -1871,7 +1875,7 @@ class Deep_test:
             draftingNoteBuilder1.VerticalText = False
 
             text1 = [None] * 1
-            text1[0] = f"P{index}"
+            text1[0] = self.note_text(index)
             draftingNoteBuilder1.Text.TextBlock.SetText(text1)
             draftingNoteBuilder1.Style.LetteringStyle.GeneralTextSize = NOTE_TEXT_SIZE
             draftingNoteBuilder1.Origin.Anchor = NXOpen.Annotations.OriginBuilder.AlignmentPosition.MidCenter
@@ -4216,6 +4220,13 @@ class Deep_test:
         return {"main": main, "inside": inside, "views": views, "left": left, "no_room": no_room}
 
     @staticmethod
+    def points_moved(view):
+        # Asıl numarası ana görünüş yerine bu ek görünüşte yazılacak noktalar: ana görünüşte kapalı veya üst üste
+        # olup burada net görünenler. Yalnız arası kısalmış noktalar ana görünüşte zaten bellidir
+        moved = {i for key in view["solved"] if key[0] in ("hidden", "close") for i in key[1:]}
+        return {i for i in moved if ("hidden", i) not in view["bad"]}
+
+    @staticmethod
     def problem_points(keys):
         return sorted({i for key in keys for i in key[1:]})
 
@@ -4305,7 +4316,8 @@ class Deep_test:
             self.log(f"[view] reference point: {ex}")
         return c.X, c.Y
 
-    def add_extra_view(self, lw, view, parent, rows, origin, center, spot, scale, w, h, blocked):
+    def add_extra_view(self, lw, view, parent, rows, origin, center, spot, scale, w, h, blocked, taken=()):
+        # taken: asıl numarası önceki ek görünüşte yazılmış noktalar
         # Ek görünüşü ana görünüşten (parent) üretir: ona bağlı ve hizalı, aynı ölçek ve ayarlar, yalnız
         # netleştirdiği noktaların numarası. view: view_plan()'daki kayıt; spot: ortasının yeri. Dönüş: Listing satırları
         free = 0 if view["place"] == "left" else 1       # görünüşün kayabileceği yön; diğeri ana görünüşe hizalı
@@ -4350,7 +4362,8 @@ class Deep_test:
         count = len(self.__dict__.get("_view_lines") or [])
         self.place_point_notes(lw, rows, made, lambda points, texts: self.clear_labels(
             points, texts, NOTE_TEXT_SIZE, tube, [arrows] + blocked + edge, (5.0, 5.0, w - 5.0, h - 5.0)),
-            self.problem_points(view["solved"]))
+            self.problem_points(view["solved"]),
+            [i for i in self.problem_points(view["solved"]) if i in taken or i not in self.points_moved(view)])
         layers = self._view_lines[count:]
         del self._view_lines[count:]
         lines += [t for t in layers if t.startswith("WARNING")]
@@ -5328,10 +5341,27 @@ class Deep_test:
         blocked += [(b[0] + spots[n][0], b[1] + spots[n][1], b[2] + spots[n][0], b[3] + spots[n][1])
                     for n, b in (sides.items() if spots else ()) if n in spots]
         tube = self.tube_band(view, rows, scale)
+        # Ek görünüşler numaralardan önce: hangi noktanın asıl numarasını taşıdıkları ancak oluşunca belli olur
+        extra_lines, moved = [], set()
+        for n, v in enumerate(plan["views"] if plan else [], 2):
+            self.say(f"view {n}")
+            mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Extra View")
+            try:
+                around = [(left, top - block[1], left + block[0], top), frame]
+                extra_lines += self.add_extra_view(lw, v, view, rows, origin, center, spots[v["place"]], scale, w, h,
+                                                   around, moved)
+                moved |= self.points_moved(v)
+            except Exception as ex:                      # ek görünüş olmasa da ana resim kalır
+                self.theSession.UndoToMark(mark, None)
+                extra_lines.append(f"WARNING: The view {v['name']} could not be created: {ex}")
+            self.lap(f"view {n}")
+        if moved:
+            extra_lines.append("Reference numbers : " + ", ".join(f"(P{i + 1})" for i in sorted(moved)) +
+                               " in the main view, because the extra view shows them")
         self.say("point numbers")
         self.quiet(True)
         self.place_point_notes(lw, rows, view, lambda points, texts: self.clear_labels(
-            points, texts, NOTE_TEXT_SIZE, tube, blocked, (5.0, 5.0, w - 5.0, h - 5.0)))
+            points, texts, NOTE_TEXT_SIZE, tube, blocked, (5.0, 5.0, w - 5.0, h - 5.0)), None, moved)
         self.lap("numbers")
         self.say("centerlines")
         try:
@@ -5344,16 +5374,7 @@ class Deep_test:
             self._view_lines.append(f"View check        : could not be done: {plan_error}")
         else:
             self._view_lines += self.view_check_lines(plan)
-        for n, v in enumerate(plan["views"] if plan else [], 2):
-            self.say(f"view {n}")
-            mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Extra View")
-            try:
-                around = [(left, top - block[1], left + block[0], top), frame]
-                self._view_lines += self.add_extra_view(lw, v, view, rows, origin, center, spots[v["place"]], scale, w, h, around)
-            except Exception as ex:                      # ek görünüş olmasa da ana resim kalır
-                self.theSession.UndoToMark(mark, None)
-                self._view_lines.append(f"WARNING: The view {v['name']} could not be created: {ex}")
-            self.lap(f"view {n}")
+        self._view_lines += extra_lines
         self._csys_saved = self.save_auto_csys()
         return view, table_size
 
@@ -5554,8 +5575,10 @@ class Deep_test:
                 name = f"End to End P1-P{i}= " if len(ends) > 1 else "End to End= "
                 lw.WriteLine("{:<5}{:<10.2f}".format(name, end_to_end).replace(".", ","))
 
-    def place_point_notes(self, lw, rows, view=None, layout=None, only=None):
+    def place_point_notes(self, lw, rows, view=None, layout=None, only=None, refs=()):
         # Noktalara P1, P2... numaralarını yazar; kullanılan view'u döndürür. only: yalnız bu sıradakiler (0'dan)
+        # refs: parantezli (referans) yazılacakların sırası; bunların asıl numarası başka görünüştedir
+        self._note_refs = {i + 1 for i in refs}
         note_offset = self.double_value(self.noteOffset, 8.0)
         if view is None:
             view_name = self.noteView.Value.strip() if self.noteView is not None else ""
@@ -5568,7 +5591,7 @@ class Deep_test:
             lw.WriteLine(f"Unit correction applied: x{k:g} (inch -> mm)")
         # Tüm numaraların yerini önceden hesapla: birbirine ve noktalara binmesin
         draw_pts = [self.model_to_drawing(view, r["abs"]) for r in rows]
-        points, texts = [(d.X, d.Y) for d in draw_pts], [f"P{i}" for i in range(1, len(rows) + 1)]
+        points, texts = [(d.X, d.Y) for d in draw_pts], [self.note_text(i) for i in range(1, len(rows) + 1)]
         shown = list(range(len(rows))) if only is None else list(only)
         points, texts = [points[i] for i in shown], [texts[i] for i in shown]
         places = layout(points, texts) if layout else self.layout_labels(points, texts, NOTE_TEXT_SIZE, note_offset)
@@ -5581,6 +5604,7 @@ class Deep_test:
         for place, i in zip(places, shown):
             # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo için
             self.point_note(i + 1, rows[i]["abs"], view, note_offset, note_offset, place)
+        self._note_refs = None
         return view
 
     def create_coordinate_table(self, lw, rows, rules):

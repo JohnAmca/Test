@@ -2,6 +2,13 @@
 
 En yeni sürüm en üstte. Her sürümün kodu GitHub'da History ile görülebilir.
 
+## v1.61 (2026-12-31)
+
+Görünüş kontrolü (ikinci sekme): ana görünüşte her P noktası için önü kapalı mı, başka noktayla
+üst üste mi (5 mm), iki nokta arası kısalmış mı (%50) bakılır. Sonuç ve önerilen 2. ve 3. görünüş
+Listing'e yazılır (view_plan, view_check_lines). Fittingin içinde kalan noktalar ayrı listelenir,
+onlar kesit ister. Resme henüz ek görünüş konmaz.
+
 ## v1.60 (2026-12-30)
 
 Revizyon geçmişi koddan çıkarıldı, bu dosyaya (tube_c_revisions.md) taşındı.

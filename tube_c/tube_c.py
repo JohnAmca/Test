@@ -21,7 +21,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.60"
+VERSION = "v1.61"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -86,6 +86,8 @@ READ_TABLES = ("DATUM TABLE", "ANTET TABLE 1", "ANTET TABLE 2", "LAST LETTER TAB
 CENTERLINE = {"Gap": 1.5, "Size": 3.0}
 CENTERLINE_PAST = 10.0  # çizgi, uçtaki P noktasını bu kadar geçer (sheet üzerinde mm)
 QUIET_DISPLAY = True    # yazarken ekran çizimini kapat (hız); False: eskisi gibi
+VIEW_MIN_GAP = 5.0      # iki P noktası sheet'te bundan yakınsa üst üste sayılır (mm)
+VIEW_MIN_SEEN = 0.5     # iki nokta arası gerçek boyunun bu oranından kısa görünüyorsa yetersiz
 CENTERLINE_BENDS = True   # bükümlere de merkez çizgisi
 CENTERLINE_COLOR, CENTERLINE_WIDTH = "Pale Brown", "Three"
 # Sheet dış ölçüleri, inç (genişlik, yükseklik)
@@ -4038,6 +4040,170 @@ class Deep_test:
             band += [(a.X + (b.X - a.X) * j / n, a.Y + (b.Y - a.Y) * j / n, t) for j in range(n + 1)]
         return band
 
+    # ---- v1.61 görünüş kontrolü: ana görünüşte hangi noktalar gözükmüyor, hangi ek görünüş gerekir ----
+    # Her görünüş: ad, sağ, yukarı ve bize bakan yön. Eksenler CSYS'nin X, Y, Z'si; üçüncü açı izdüşümü
+    EXTRA_VIEWS = (("top view (seen from +Y)", (1, 0, 0), (0, 0, -1), (0, 1, 0)),
+                   ("right view (seen from +X)", (0, 0, -1), (0, 1, 0), (1, 0, 0)),
+                   ("bottom view (seen from -Y)", (1, 0, 0), (0, 0, 1), (0, -1, 0)),
+                   ("left view (seen from -X)", (0, 0, 1), (0, 1, 0), (-1, 0, 0)))
+
+    @classmethod
+    def ray_cylinder(cls, p, d, cyl):
+        # p'den d yönüne giden ışının sonlu silindirin içinde kaldığı aralık (s1, s2) veya None
+        a, b, r = cyl
+        n = cls._sub(b, a)
+        h = cls._len(n)
+        if h < 1e-9:
+            return None
+        n = cls._mul(n, 1.0 / h)
+        w = cls._sub(p, a)
+        dn, wn = cls._dot(d, n), cls._dot(w, n)
+        lo, hi = -math.inf, math.inf
+        if abs(dn) < 1e-9:                               # uç yüzeylere paralel
+            if not 0.0 <= wn <= h:
+                return None
+        else:
+            lo, hi = sorted((-wn / dn, (h - wn) / dn))
+        dp, wp = cls._sub(d, cls._mul(n, dn)), cls._sub(w, cls._mul(n, wn))
+        A, B, C = cls._dot(dp, dp), cls._dot(dp, wp), cls._dot(wp, wp) - r * r
+        if A < 1e-12:                                    # eksene paralel
+            if C > 0:
+                return None
+        else:
+            disc = B * B - A * C
+            if disc <= 0:
+                return None
+            root = math.sqrt(disc)
+            lo, hi = max(lo, (-B - root) / A), min(hi, (-B + root) / A)
+        return (lo, hi) if hi - lo > 1e-6 else None
+
+    def view_geometry(self, rows):
+        # Dönüş: ([tüp silindirleri], [fitting silindirleri], [ardışık nokta sıraları]) veya None (tüp yok)
+        found = self.__dict__.get("_found") or {}
+        info = self.info_of_rows(rows)
+        if not info:
+            return None
+        if found.get("line"):
+            line = found["line"]
+            chains = [t["chain"] for t in line]
+            ods = [t.get("od") for t in info.get("tubes") or [info] * len(chains)]
+            paths = [[next(k for k, q in enumerate(rows) if q is r) for r in self.tube_rows(rows, i, t["chain"])
+                      if not r.get("port")] for i, t in enumerate(line)]
+        else:
+            chains = [self.chain_segments(self.segments_for(self.source_curves()[0]))]
+            ods, paths = [info.get("od")], [[k for k, r in enumerate(rows) if not r.get("port")]]
+        inch = self.part_is_inch(self.__dict__.get("workPart"))
+        tubes = []
+        for chain, od in zip(chains, ods):
+            r = (od or (0.5 if inch else 12.0)) / 2
+            for g in chain:
+                pts = [g["p0"], g["p1"]] if g["type"] == "line" else self._arc_samples(g, 12)
+                tubes += [(a, b, r) for a, b in zip(pts, pts[1:])]
+        fittings, seen = [], set()
+        for body in list(found.get("fittings") or []) + list(self.selected_fittings()):
+            if body.Tag in seen:
+                continue
+            seen.add(body.Tag)
+            try:
+                circles = self.fitting_data(body)[0]
+            except Exception:
+                continue
+            axes = []                                    # aynı eksendeki daireler: en uzak ikisi, en büyük yarıçap
+            for c in circles:
+                ax = next((x for x in axes if abs(self._dot(x["n"], c["n"])) > 0.9998 and
+                           self.axis_offset(c["c"], x["c"], x["n"]) <= self.AXIS_TOL), None)
+                if ax is None:
+                    ax = {"c": c["c"], "n": c["n"], "t": [], "r": 0.0}
+                    axes.append(ax)
+                ax["t"].append(self._dot(self._sub(c["c"], ax["c"]), ax["n"]))
+                ax["r"] = max(ax["r"], c["r"])
+            fittings += [(self._add(x["c"], self._mul(x["n"], min(x["t"]))),
+                          self._add(x["c"], self._mul(x["n"], max(x["t"]))), x["r"]) for x in axes
+                         if max(x["t"]) - min(x["t"]) > 1e-6]
+        return tubes, fittings, paths
+
+    def in_cylinder(self, p, cyl, tol=0.1):
+        a, b, r = cyl
+        n = self._unit(self._sub(b, a))
+        t = self._dot(self._sub(p, a), n)
+        return -tol <= t <= self._dist(a, b) + tol and self.axis_offset(p, a, n) <= r + tol
+
+    def view_problems(self, pts, geometry, inside, axes, k):
+        # Bir görünüşün sorunları: {("hidden", i): parça, ("close", i, j): mm, ("short", i, j): oran}
+        # axes: (sağ, yukarı, bize doğru); k: model → sheet mm
+        (right, up, front), (tubes, fittings, paths) = axes, geometry
+        flat = [(self._dot(p, right), self._dot(p, up)) for p in pts]
+        found = {}
+        for i, p in enumerate(pts):
+            if i in inside:                              # her yönden kapalı, kesit ister
+                continue
+            for name, cylinders in (("tube", tubes), ("fitting", fittings)):
+                for cyl in cylinders:
+                    hit = self.ray_cylinder(p, front, cyl)
+                    # Nokta tüpün ekseninde durur: kendi çevresindeki et sayılmaz, daha öndeki parça sayılır
+                    if hit and hit[1] > 0 and (hit[0] > cyl[2] or hit[1] > 3 * cyl[2]):
+                        found.setdefault(("hidden", i), name)
+        for i in range(len(pts)):
+            for j in range(i + 1, len(pts)):
+                seen, true = math.dist(flat[i], flat[j]) * k, self._dist(pts[i], pts[j]) * k
+                if seen < VIEW_MIN_GAP <= true:          # gerçekte de yakınsa başka görünüş çözmez
+                    found[("close", i, j)] = seen
+        for path in paths:
+            for i, j in zip(path, path[1:]):
+                true = self._dist(pts[i], pts[j])
+                if true * k >= VIEW_MIN_GAP and math.dist(flat[i], flat[j]) < VIEW_MIN_SEEN * true:
+                    found[("short", i, j)] = math.dist(flat[i], flat[j]) / true
+        return found
+
+    def view_plan(self, rows, axes, scale):
+        # Dönüş: (ana görünüşün sorunları, kesit isteyen noktalar, [(ek görünüş, çözdükleri)], çözülemeyenler)
+        geometry = self.view_geometry(rows)
+        if geometry is None:
+            return None
+        pts = [self._v(r["abs"]) for r in rows]
+        k = scale[0] / scale[1] * (25.4 if self.part_is_inch(self.__dict__.get("workPart")) else 1.0)
+        inside = {i for i, p in enumerate(pts) if rows[i].get("kind") in ("fit", "uc") and
+                  any(self.in_cylinder(p, c) for c in geometry[1])}
+        main = self.view_problems(pts, geometry, inside, axes, k)
+        world = lambda v: self._add(self._add(self._mul(axes[0], v[0]), self._mul(axes[1], v[1])), self._mul(axes[2], v[2]))
+        others = [(name, self.view_problems(pts, geometry, inside, [world(v) for v in dirs], k))
+                  for name, *dirs in self.EXTRA_VIEWS] if main else []
+        left, plan = set(main), []
+        while left and len(plan) < 2:
+            name, bad = max(others, key=lambda v: len(left - set(v[1])))      # eşitlikte önce üst, sonra sağ
+            if not left - set(bad):
+                break
+            plan.append((name, left - set(bad)))
+            left &= set(bad)
+        return main, inside, plan, left
+
+    def view_check_lines(self, rows, axes, scale):
+        # Görünüş kontrolünün Listing satırları. Resme bir şey eklenmez
+        result = self.view_plan(rows, axes, scale)
+        if result is None:
+            return ["View check        : not done, a tube (Phase 2 or 3) is needed"]
+        main, inside, plan, left = result
+        def text(key):
+            nums = "-".join(f"P{i + 1}" for i in key[1:])
+            return nums + {"hidden": " hidden", "close": " overlapping", "short": " shortened"}[key[0]]
+        listed = lambda keys: ", ".join(text(key) for key in sorted(keys, key=lambda x: (x[1:], x[0])))
+        lines = [f"View check        : {'all points are clear in the main view' if not main else 'the main view is not enough'}"]
+        kinds = (("hidden", "Hidden behind", lambda v: f" ({v})"),
+                 ("close", f"Overlapping (< {self.fmt(VIEW_MIN_GAP)} mm)", lambda v: f" ({self.fmt(v)} mm)"),
+                 ("short", "Shortened", lambda v: f" (seen {v * 100:.0f} %)"))
+        for kind, title, extra in kinds:
+            keys = sorted(key for key in main if key[0] == kind)
+            if keys:
+                lines.append(f"   {title}: " + ", ".join("-".join(f"P{i + 1}" for i in key[1:]) + extra(main[key]) for key in keys))
+        for n, (name, solved) in enumerate(plan, 2):
+            lines.append(f"   Suggested view {n}: {name}, clears {listed(solved)}")
+        if left:
+            lines.append(f"   WARNING: Not clear in any of the views: {listed(left)}")
+        if inside:
+            lines.append("   Inside a fitting (visible only in a section view): " +
+                         ", ".join(f"P{i + 1}" for i in sorted(inside)))
+        return lines
+
     @staticmethod
     def clear_labels(points, texts, size, tube, blocked, limits):
         # P numaralarını borunun, okların, tablonun, çerçevenin ve birbirinin dışına yerleştirir.
@@ -5000,6 +5166,10 @@ class Deep_test:
             self._view_lines.append(f"WARNING: 3D centerlines could not be created: {ex}")
         self.quiet(False)
         self.lap("centerlines")
+        try:
+            self._view_lines += self.view_check_lines(rows, axes, scale)
+        except Exception as ex:                          # yalnız bilgi: resmi asla engellemez
+            self._view_lines.append(f"View check        : could not be done: {ex}")
         self._csys_saved = self.save_auto_csys()
         return view, table_size
 

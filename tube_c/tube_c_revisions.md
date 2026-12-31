@@ -2,6 +2,14 @@
 
 En yeni sürüm en üstte. Her sürümün kodu GitHub'da History ile görülebilir.
 
+## v1.62 (2026-12-31)
+
+Ek görünüşler resme otomatik eklenir. Ana görünüşte gözükmeyen, üst üste gelen veya kısalan nokta
+varsa ana görünüşün altına (yer yoksa soluna, o da olmazsa üstüne) en çok iki görünüş konur
+(add_extra_view, place_views). Ölçek, Smooth Edges, layer ve merkez çizgileri ana görünüşle aynı;
+yalnız netleşen noktaların P numarası yazılır. Bakış yönü sheet'in izdüşüm ayarından okunur (birinci
+veya üçüncü açı). Yer yoksa görünüş konmaz, Listing'e yazılır. Ek görünüşte hata olursa ana resim kalır.
+
 ## v1.61 (2026-12-31)
 
 Görünüş kontrolü (ikinci sekme): ana görünüşte her P noktası için önü kapalı mı, başka noktayla

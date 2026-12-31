@@ -1,6 +1,6 @@
 # tube\_c kullanma kılavuzu
 
-tube\_c, Siemens NX’te Tube komutuyla çizilmiş borunun koordinat tablosunu ve teknik resim görünümünü oluşturur. Bu kılavuz v1.61 içindir.
+tube\_c, Siemens NX’te Tube komutuyla çizilmiş borunun koordinat tablosunu ve teknik resim görünümünü oluşturur. Bu kılavuz v1.62 içindir.
 
 ## Hangi sekme ne zaman
 
@@ -141,7 +141,7 @@ Otomatik resimde ayrıca:
 
 Listing’de nokta listesi, uyarılar, özet ve her adımın süresi bulunur.
 
-Otomatik resimde `View check` satırları ana görünüşte gözükmeyen, üst üste gelen veya kısalmış görünen noktaları yazar ve gereken ek görünüşü önerir. Ek görünüş henüz resme otomatik eklenmez.
+Otomatik resimde `View check` satırları ana görünüşte gözükmeyen, üst üste gelen veya kısalmış görünen noktaları yazar. Böyle nokta varsa ana görünüşün altına ek görünüş konur; altta yer yoksa soluna, o da olmazsa üstüne. Ek görünüşte yalnız netleşen noktaların numarası yazılır.
 
 ## Sık çıkan mesajlar
 

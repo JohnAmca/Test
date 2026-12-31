@@ -21,7 +21,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.61"
+VERSION = "v1.62"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -86,6 +86,8 @@ READ_TABLES = ("DATUM TABLE", "ANTET TABLE 1", "ANTET TABLE 2", "LAST LETTER TAB
 CENTERLINE = {"Gap": 1.5, "Size": 3.0}
 CENTERLINE_PAST = 10.0  # çizgi, uçtaki P noktasını bu kadar geçer (sheet üzerinde mm)
 QUIET_DISPLAY = True    # yazarken ekran çizimini kapat (hız); False: eskisi gibi
+EXTRA_GAP = 10.0        # ana görünüş ile ek görünüş çerçeveleri arası (mm)
+EXTRA_BORDER = 25.0     # ek görünüşte borunun çevresinde P numaraları için boşluk (mm)
 VIEW_MIN_GAP = 5.0      # iki P noktası sheet'te bundan yakınsa üst üste sayılır (mm)
 VIEW_MIN_SEEN = 0.5     # iki nokta arası gerçek boyunun bu oranından kısa görünüyorsa yetersiz
 CENTERLINE_BENDS = True   # bükümlere de merkez çizgisi
@@ -3995,6 +3997,11 @@ class Deep_test:
         arrows = (o.X - 8.0, o.Y - 8.0, o.X + 45.0, o.Y + 52.0)
         boxes = [(c.X - size[0] / 2, c.Y - size[1] / 2, c.X + size[0] / 2, c.Y + size[1] / 2),
                  (arrows[0] - 7.0, arrows[1] - 7.0, arrows[2], arrows[3])]
+        return self.set_view_frame(lw, view, center, boxes), arrows
+
+    def set_view_frame(self, lw, view, center, boxes):
+        # Çerçeveyi NX'in çizdiği ile boxes'ı kapsayacak kadar büyütür. Dönüş: (x0, y0, x1, y1) mm
+        c = self.model_to_drawing(view, NXOpen.Point3d(*center))
         join = lambda bs: (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
         try:
             b = [float(v) for v in self.ufs.Draw.AskViewBorders(view.Tag)]
@@ -4008,11 +4015,11 @@ class Deep_test:
                 raise Exception("frame units not recognized")
             frame = join(boxes + [(x0 - 5.0, y0 - 5.0, x1 + 5.0, y1 + 5.0)])
             self.ufs.Draw.DefineViewManualRect(view.Tag, [v / unit for v in frame])
-            return frame, arrows
+            return frame
         except Exception as ex:
             lw.WriteLine("WARNING: The view frame could not be widened, the letters of the X, Y, Z arrows may be "
                          f"cut off: {ex}")
-            return join(boxes), arrows
+            return join(boxes)
 
     def tube_band(self, view, rows, scale):
         # Borunun sheet üzerinde kapladığı yer: [(x, y, yarı kalınlık)], yaklaşık 2 mm aralıklı
@@ -4041,11 +4048,28 @@ class Deep_test:
         return band
 
     # ---- v1.61 görünüş kontrolü: ana görünüşte hangi noktalar gözükmüyor, hangi ek görünüş gerekir ----
-    # Her görünüş: ad, sağ, yukarı ve bize bakan yön. Eksenler CSYS'nin X, Y, Z'si; üçüncü açı izdüşümü
-    EXTRA_VIEWS = (("top view (seen from +Y)", (1, 0, 0), (0, 0, -1), (0, 1, 0)),
-                   ("right view (seen from +X)", (0, 0, -1), (0, 1, 0), (1, 0, 0)),
-                   ("bottom view (seen from -Y)", (1, 0, 0), (0, 0, 1), (0, -1, 0)),
-                   ("left view (seen from -X)", (0, 0, 1), (0, 1, 0), (-1, 0, 0)))
+    # Yönler CSYS'nin X, Y, Z'sinde: bakılan taraf → (sağ, yukarı, bize doğru)
+    VIEW_FROM = {"+Y": ((1, 0, 0), (0, 0, -1), (0, 1, 0)), "-Y": ((1, 0, 0), (0, 0, 1), (0, -1, 0)),
+                 "+X": ((0, 0, -1), (0, 1, 0), (1, 0, 0)), "-X": ((0, 0, 1), (0, 1, 0), (-1, 0, 0))}
+    # Ek görünüşün ana görünüşe göre yeri → bakılan taraf (birinci açı, üçüncü açı). Sağ taraf tablonun
+    EXTRA_VIEWS = (("below", "+Y", "-Y"), ("left", "+X", "-X"), ("above", "-Y", "+Y"))
+
+    def third_angle(self):
+        # Sheet'in izdüşüm ayarı. Okunamazsa birinci açı (kullanıcının resimlerinde üst görünüş altta)
+        try:
+            angle = self.workPart.DrawingSheets.CurrentDrawingSheet.ProjectionAngle
+            angle = angle() if callable(angle) else angle
+            return angle == NXOpen.Drawings.DrawingSheet.ProjectionAngleType.ThirdAngle
+        except Exception as ex:
+            self.log(f"[view] projection angle: {ex}")
+            return False
+
+    def extra_choices(self):
+        # Dönüş: [(yer, Listing adı, (sağ, yukarı, bize doğru))]
+        third = self.third_angle()
+        return [(place, f"{place} the main view, seen from {b if third else a}" if place != "left" else
+                 f"left of the main view, seen from {b if third else a}", self.VIEW_FROM[b if third else a])
+                for place, a, b in self.EXTRA_VIEWS]
 
     @classmethod
     def ray_cylinder(cls, p, d, cyl):
@@ -4155,8 +4179,10 @@ class Deep_test:
                     found[("short", i, j)] = math.dist(flat[i], flat[j]) / true
         return found
 
-    def view_plan(self, rows, axes, scale):
-        # Dönüş: (ana görünüşün sorunları, kesit isteyen noktalar, [(ek görünüş, çözdükleri)], çözülemeyenler)
+    def view_plan(self, rows, axes, scale, room=None):
+        # Ana görünüşü denetler, sorunları çözen en çok iki ek görünüş seçer. room(yerler): sheet'te yer var mı
+        # Dönüş: {"main": sorunlar, "inside": kesit isteyen noktalar, "views": [{"place", "name", "axes", "solved"}],
+        #         "left": çözülemeyenler, "no_room": yer olmadığı için konamayan görünüşler} veya None (tüp yok)
         geometry = self.view_geometry(rows)
         if geometry is None:
             return None
@@ -4166,27 +4192,40 @@ class Deep_test:
                   any(self.in_cylinder(p, c) for c in geometry[1])}
         main = self.view_problems(pts, geometry, inside, axes, k)
         world = lambda v: self._add(self._add(self._mul(axes[0], v[0]), self._mul(axes[1], v[1])), self._mul(axes[2], v[2]))
-        others = [(name, self.view_problems(pts, geometry, inside, [world(v) for v in dirs], k))
-                  for name, *dirs in self.EXTRA_VIEWS] if main else []
-        left, plan = set(main), []
-        while left and len(plan) < 2:
-            name, bad = max(others, key=lambda v: len(left - set(v[1])))      # eşitlikte önce üst, sonra sağ
-            if not left - set(bad):
+        others = []
+        for place, name, dirs in self.extra_choices() if main else ():
+            own = [world(v) for v in dirs]
+            others.append({"place": place, "name": name, "axes": own,
+                           "bad": set(self.view_problems(pts, geometry, inside, own, k))})
+        left, views, no_room = set(main), [], []
+        while left and len(views) < 2:
+            best = None
+            for v in sorted(others, key=lambda v: -len(left - v["bad"])):     # eşitlikte önce alt, sonra sol
+                if v in views or not left - v["bad"]:
+                    continue
+                if room is None or room([x["place"] for x in views] + [v["place"]]):
+                    best = v
+                    break
+                if v["name"] not in no_room:
+                    no_room.append(v["name"])
+            if best is None:
                 break
-            plan.append((name, left - set(bad)))
-            left &= set(bad)
-        return main, inside, plan, left
+            best["solved"] = left - best["bad"]
+            views.append(best)
+            left &= best["bad"]
+        return {"main": main, "inside": inside, "views": views, "left": left, "no_room": no_room}
 
-    def view_check_lines(self, rows, axes, scale):
-        # Görünüş kontrolünün Listing satırları. Resme bir şey eklenmez
-        result = self.view_plan(rows, axes, scale)
-        if result is None:
+    @staticmethod
+    def problem_points(keys):
+        return sorted({i for key in keys for i in key[1:]})
+
+    def view_check_lines(self, plan):
+        # Görünüş kontrolünün Listing satırları
+        if plan is None:
             return ["View check        : not done, a tube (Phase 2 or 3) is needed"]
-        main, inside, plan, left = result
-        def text(key):
-            nums = "-".join(f"P{i + 1}" for i in key[1:])
-            return nums + {"hidden": " hidden", "close": " overlapping", "short": " shortened"}[key[0]]
-        listed = lambda keys: ", ".join(text(key) for key in sorted(keys, key=lambda x: (x[1:], x[0])))
+        main = plan["main"]
+        names = lambda keys: "-".join(f"P{i + 1}" for i in keys)
+        listed = lambda keys: ", ".join(f"P{i + 1}" for i in self.problem_points(keys))
         lines = [f"View check        : {'all points are clear in the main view' if not main else 'the main view is not enough'}"]
         kinds = (("hidden", "Hidden behind", lambda v: f" ({v})"),
                  ("close", f"Overlapping (< {self.fmt(VIEW_MIN_GAP)} mm)", lambda v: f" ({self.fmt(v)} mm)"),
@@ -4194,14 +4233,91 @@ class Deep_test:
         for kind, title, extra in kinds:
             keys = sorted(key for key in main if key[0] == kind)
             if keys:
-                lines.append(f"   {title}: " + ", ".join("-".join(f"P{i + 1}" for i in key[1:]) + extra(main[key]) for key in keys))
-        for n, (name, solved) in enumerate(plan, 2):
-            lines.append(f"   Suggested view {n}: {name}, clears {listed(solved)}")
-        if left:
-            lines.append(f"   WARNING: Not clear in any of the views: {listed(left)}")
-        if inside:
+                lines.append(f"   {title}: " + ", ".join(names(key[1:]) + extra(main[key]) for key in keys))
+        for n, v in enumerate(plan["views"], 2):
+            lines.append(f"   View {n}: {v['name']}, shows {listed(v['solved'])}")
+        for name in plan["no_room"]:
+            lines.append(f"   No room on the sheet for a view {name}")
+        if plan["left"]:
+            lines.append(f"   WARNING: Not clear in any of the created views: {listed(plan['left'])}")
+        if plan["inside"]:
             lines.append("   Inside a fitting (visible only in a section view): " +
-                         ", ".join(f"P{i + 1}" for i in sorted(inside)))
+                         ", ".join(f"P{i + 1}" for i in sorted(plan["inside"])))
+        return lines
+
+    def view_box(self, rows, origin, center, axes, scale, border):
+        # Görünüşün, ortasına (center) göre kaplayacağı yer: (sol, alt, sağ, üst) mm ve okların yeri
+        k = scale[0] / scale[1]
+        od = (self.info_of_rows(rows) or {}).get("od") or 25.0
+        flat = lambda q: [k * self._dot(self._sub(q, center), a) for a in axes[:2]]
+        pts = [flat(self._v(r["abs"])) for r in rows]
+        o, pad = flat(origin), border + od * k / 2
+        # CSYS oklarının ekrandaki boyu sabittir (yaklaşık 45 mm, harfiyle 50)
+        world = [d for _, d in (getattr(self, "_auto_csys", None) or {}).get("axes", ())] or self.table_axes()[1]
+        tips = [[o[n] + 50.0 * self._dot(d, axes[n]) for n in (0, 1)] for d in world]
+        arrows = tuple(f(q[n] for q in [o] + tips) + e for f, e in ((min, -8.0), (max, 8.0)) for n in (0, 1))
+        low = [min([q[n] for q in pts]) - pad for n in (0, 1)]
+        high = [max([q[n] for q in pts]) + pad for n in (0, 1)]
+        return (min(low[0], arrows[0]), min(low[1], arrows[1]), max(high[0], arrows[2]), max(high[1], arrows[3])), arrows
+
+    @staticmethod
+    def place_views(w, h, block, main, extras):
+        # Ana görünüş, ek görünüşler ve tablonun yeri. main ve extras: view_box() kutuları, extras: {yer: kutu}
+        # Dönüş: (ana görünüşün ortası, tablonun sol üst köşesi, {yer: ek görünüşün ortası}) veya None (sığmıyor)
+        m, at, boxes = AUTO_MARGIN, {}, [main]
+        for place, b in extras.items():
+            x, y = {"below": (0.0, main[1] - EXTRA_GAP - b[3]), "above": (0.0, main[3] + EXTRA_GAP - b[1]),
+                    "left": (main[0] - EXTRA_GAP - b[2], 0.0)}[place]
+            at[place] = (x, y)
+            boxes.append((b[0] + x, b[1] + y, b[2] + x, b[3] + y))
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        if x1 - x0 + AUTO_NEAR + block[0] > w - 2 * m or max(y1 - y0, block[1]) > h - 2 * m:
+            return None
+        x = max(m - x0, min(w / 2, w - m - block[0] - AUTO_NEAR - x1))       # gerekirse sola veya sağa kayar
+        y = h / 2 - (y0 + y1) / 2                                            # görünüşler birlikte ortada
+        top = max(y + main[3], m + block[1])
+        return (x, y), (x + x1 + AUTO_NEAR, top), {n: (x + a, y + b) for n, (a, b) in at.items()}
+
+    def add_extra_view(self, lw, view, rows, origin, center, spot, scale, w, h, blocked):
+        # Ek görünüşü ekler: ana görünüşe hizalı, aynı ölçek ve ayarlar, yalnız netleştirdiği noktaların numarası
+        # view: view_plan()'daki kayıt; spot: ortasının sheet'teki yeri. Dönüş: Listing satırları
+        axes, main_text, point = view["axes"], self._view_text, spot
+        try:
+            for last in (False, False, True):
+                mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Extra View")
+                made = self.create_tube_view(lw, origin, axes, center, point, scale, max(w, h))
+                if self._view_text.startswith("WARNING"):
+                    raise Exception("NX did not orient the view")
+                c = self.model_to_drawing(made, NXOpen.Point3d(*center))
+                off = (spot[0] - c.X, spot[1] - c.Y)
+                if last or max(abs(off[0]), abs(off[1])) < 0.05:
+                    break
+                self.theSession.UndoToMark(mark, None)   # NX kendi ortasını kullanır: farkı düzelt, yeniden ekle
+                point = (point[0] + off[0], point[1] + off[1])
+        finally:
+            self._view_text = main_text
+        lines = [f"Extra view        : {made.Name} created {view['name']}" +
+                 ("" if max(abs(off[0]), abs(off[1])) < 0.05 else
+                  f". WARNING: not aligned with the main view ({self.fmt(max(map(abs, off)))} mm)")]
+        edges = self.set_smooth_edges(made)
+        lines += [edges] if edges.startswith("WARNING") else []
+        box, arrows = [tuple(v + spot[n % 2] for n, v in enumerate(b))
+                       for b in self.view_box(rows, origin, center, axes, scale, EXTRA_BORDER)]
+        x0, y0, x1, y1 = self.set_view_frame(lw, made, center, [box])
+        edge = [(x0 - 1, y0, x0 + 1, y1), (x1 - 1, y0, x1 + 1, y1), (x0, y0 - 1, x1, y0 + 1), (x0, y1 - 1, x1, y1 + 1)]
+        tube = self.tube_band(made, rows, scale)
+        count = len(self.__dict__.get("_view_lines") or [])
+        self.place_point_notes(lw, rows, made, lambda points, texts: self.clear_labels(
+            points, texts, NOTE_TEXT_SIZE, tube, [arrows] + blocked + edge, (5.0, 5.0, w - 5.0, h - 5.0)),
+            self.problem_points(view["solved"]))
+        layers = self._view_lines[count:]
+        del self._view_lines[count:]
+        lines += [t for t in layers if t.startswith("WARNING")]
+        try:
+            lines += [t for t in self.add_centerlines(made, rows, axes, scale) if t.startswith("WARNING")]
+        except Exception as ex:
+            lines.append(f"WARNING: 3D centerlines of {made.Name} could not be created: {ex}")
         return lines
 
     @staticmethod
@@ -5129,7 +5245,20 @@ class Deep_test:
             lw.WriteLine("WARNING: The sheet already had views (" + ", ".join(before) +
                          "). The new view may overlap them.")
         center, size = self.tube_extents(rows, origin, axes, scale)
-        near = self.place_side_by_side(w, h, self.table_block_guess(rows, rules), size)
+        guess = self.table_block_guess(rows, rules)
+        near = self.place_side_by_side(w, h, guess, size)
+        plan, plan_error, spots = None, None, {}
+        try:                                             # ek görünüş gerekirse yerleşim ona göre yapılır
+            box = lambda own, border: self.view_box(rows, origin, center, own, scale, border)[0]
+            sides = {place: box([self._add(self._add(self._mul(axes[0], v[0]), self._mul(axes[1], v[1])),
+                                           self._mul(axes[2], v[2])) for v in dirs], EXTRA_BORDER)
+                     for place, _, dirs in self.extra_choices()}
+            whole = lambda places: self.place_views(w, h, guess, box(axes, AUTO_BORDER), {n: sides[n] for n in places})
+            plan = self.view_plan(rows, axes, scale, whole)
+            if plan and plan["views"]:
+                *near, spots = whole([v["place"] for v in plan["views"]])
+        except Exception as ex:                          # ana görünüş ve tablo yine oluşur
+            plan, plan_error, spots = None, ex, {}
         point, (left, top) = near or (None, (AUTO_MARGIN, h - AUTO_MARGIN))      # olmazsa tablo sol üstte
         self._auto_origin = NXOpen.Point3d(left, top, 0.0)
         self.say("table")
@@ -5153,6 +5282,11 @@ class Deep_test:
         x0, y0, x1, y1 = frame
         blocked = [arrows, (left, top - block[1], left + block[0], top),
                    (x0 - 1, y0, x0 + 1, y1), (x1 - 1, y0, x1 + 1, y1), (x0, y0 - 1, x1, y0 + 1), (x0, y1 - 1, x1, y1 + 1)]
+        # NX ana görünüşü istenen yerden az farklı koyabilir: ek görünüşler gerçek yerine hizalanır
+        c = self.model_to_drawing(view, NXOpen.Point3d(*center))
+        spots = {n: (x + c.X - point[0], y + c.Y - point[1]) for n, (x, y) in spots.items()}
+        blocked += [(b[0] + spots[n][0], b[1] + spots[n][1], b[2] + spots[n][0], b[3] + spots[n][1])
+                    for n, b in (sides.items() if spots else ()) if n in spots]
         tube = self.tube_band(view, rows, scale)
         self.say("point numbers")
         self.quiet(True)
@@ -5166,10 +5300,20 @@ class Deep_test:
             self._view_lines.append(f"WARNING: 3D centerlines could not be created: {ex}")
         self.quiet(False)
         self.lap("centerlines")
-        try:
-            self._view_lines += self.view_check_lines(rows, axes, scale)
-        except Exception as ex:                          # yalnız bilgi: resmi asla engellemez
-            self._view_lines.append(f"View check        : could not be done: {ex}")
+        if plan_error is not None:
+            self._view_lines.append(f"View check        : could not be done: {plan_error}")
+        else:
+            self._view_lines += self.view_check_lines(plan)
+        for n, v in enumerate(plan["views"] if plan else [], 2):
+            self.say(f"view {n}")
+            mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Extra View")
+            try:
+                around = [(left, top - block[1], left + block[0], top), frame]
+                self._view_lines += self.add_extra_view(lw, v, rows, origin, center, spots[v["place"]], scale, w, h, around)
+            except Exception as ex:                      # ek görünüş olmasa da ana resim kalır
+                self.theSession.UndoToMark(mark, None)
+                self._view_lines.append(f"WARNING: The view {v['name']} could not be created: {ex}")
+            self.lap(f"view {n}")
         self._csys_saved = self.save_auto_csys()
         return view, table_size
 
@@ -5370,8 +5514,8 @@ class Deep_test:
                 name = f"End to End P1-P{i}= " if len(ends) > 1 else "End to End= "
                 lw.WriteLine("{:<5}{:<10.2f}".format(name, end_to_end).replace(".", ","))
 
-    def place_point_notes(self, lw, rows, view=None, layout=None):
-        # Noktalara P1, P2... numaralarını yazar; kullanılan view'u döndürür
+    def place_point_notes(self, lw, rows, view=None, layout=None, only=None):
+        # Noktalara P1, P2... numaralarını yazar; kullanılan view'u döndürür. only: yalnız bu sıradakiler (0'dan)
         note_offset = self.double_value(self.noteOffset, 8.0)
         if view is None:
             view_name = self.noteView.Value.strip() if self.noteView is not None else ""
@@ -5385,6 +5529,8 @@ class Deep_test:
         # Tüm numaraların yerini önceden hesapla: birbirine ve noktalara binmesin
         draw_pts = [self.model_to_drawing(view, r["abs"]) for r in rows]
         points, texts = [(d.X, d.Y) for d in draw_pts], [f"P{i}" for i in range(1, len(rows) + 1)]
+        shown = list(range(len(rows))) if only is None else list(only)
+        points, texts = [points[i] for i in shown], [texts[i] for i in shown]
         places = layout(points, texts) if layout else self.layout_labels(points, texts, NOTE_TEXT_SIZE, note_offset)
         # Notlar noktalara bağlanmadan önce nokta layer'ı görünümde açık olmalı
         self.__dict__.setdefault("_view_lines", []).append(self.set_view_layers(view, layout is not None))
@@ -5392,9 +5538,9 @@ class Deep_test:
             view.Update()                                # yeni noktalar görünümde tanınsın
         except Exception as ex:
             self.log(f"[note] view could not be updated: {ex}")
-        for index, r in enumerate(rows, start=1):
+        for place, i in zip(places, shown):
             # Not için MUTLAK koordinat kullanılır; CSYS dönüşümü sadece tablo için
-            self.point_note(index, r["abs"], view, note_offset, note_offset, places[index - 1])
+            self.point_note(i + 1, rows[i]["abs"], view, note_offset, note_offset, place)
         return view
 
     def create_coordinate_table(self, lw, rows, rules):

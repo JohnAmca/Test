@@ -2,6 +2,12 @@
 
 En yeni sürüm en üstte. Her sürümün kodu GitHub'da History ile görülebilir.
 
+## v1.63 (2026-12-31)
+
+Ek görünüşler artık ana görünüşten üretilir (Projected View, add_projected_view): ana görünüşe bağlı ve
+hizalıdır, ölçeği ondan alır. v1.62'de ayrı bir görünüş olarak ekleniyordu. Yönü NX belirler, program
+ölçüp kontrol eder; dik izdüşüm değilse görünüşü geri alır ve sebebini yazar.
+
 ## v1.62 (2026-12-31)
 
 Ek görünüşler resme otomatik eklenir. Ana görünüşte gözükmeyen, üst üste gelen veya kısalan nokta

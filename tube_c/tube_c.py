@@ -21,7 +21,7 @@ except ImportError:
 import NXOpen.UF
 
 # Sürüm (dialog'daki string0 alanında görünür)
-VERSION = "v1.62"
+VERSION = "v1.63"
 
 # Noktalara atılan P1, P2... notlarının yazı yüksekliği (mm)
 NOTE_TEXT_SIZE = 5.0
@@ -4279,27 +4279,67 @@ class Deep_test:
         top = max(y + main[3], m + block[1])
         return (x, y), (x + x1 + AUTO_NEAR, top), {n: (x + a, y + b) for n, (a, b) in at.items()}
 
-    def add_extra_view(self, lw, view, rows, origin, center, spot, scale, w, h, blocked):
-        # Ek görünüşü ekler: ana görünüşe hizalı, aynı ölçek ve ayarlar, yalnız netleştirdiği noktaların numarası
-        # view: view_plan()'daki kayıt; spot: ortasının sheet'teki yeri. Dönüş: Listing satırları
-        axes, main_text, point = view["axes"], self._view_text, spot
+    def add_projected_view(self, parent, point):
+        # Ana görünüşten üretilen ve ona bağlı görünüş (Insert > View > Projected). Yönü NX, konuma ve sheet'in
+        # izdüşüm açısına göre belirler; ölçeği ana görünüşten alır
+        builder = self.workPart.DraftingViews.CreateProjectedViewBuilder(NXOpen.Drawings.ProjectedView.Null)
         try:
-            for last in (False, False, True):
-                mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Extra View")
-                made = self.create_tube_view(lw, origin, axes, center, point, scale, max(w, h))
-                if self._view_text.startswith("WARNING"):
-                    raise Exception("NX did not orient the view")
-                c = self.model_to_drawing(made, NXOpen.Point3d(*center))
-                off = (spot[0] - c.X, spot[1] - c.Y)
-                if last or max(abs(off[0]), abs(off[1])) < 0.05:
-                    break
-                self.theSession.UndoToMark(mark, None)   # NX kendi ortasını kullanır: farkı düzelt, yeniden ekle
-                point = (point[0] + off[0], point[1] + off[1])
+            builder.Parent.View.Value = parent
+            builder.Placement.Associative = True
+            builder.Placement.AlignmentView.Value = parent
+            builder.Placement.Placement.SetValue(NXOpen.TaggedObject.Null, self.workPart.Views.WorkView,
+                                                 NXOpen.Point3d(point[0], point[1], 0.0))
+            return builder.Commit()
         finally:
-            self._view_text = main_text
-        lines = [f"Extra view        : {made.Name} created {view['name']}" +
-                 ("" if max(abs(off[0]), abs(off[1])) < 0.05 else
-                  f". WARNING: not aligned with the main view ({self.fmt(max(map(abs, off)))} mm)")]
+            builder.Destroy()
+
+    def view_anchor(self, view, center):
+        # NX'in görünüşü yerleştirirken kullandığı nokta (sheet, mm). Okunamazsa borunun ortası
+        c = self.model_to_drawing(view, NXOpen.Point3d(*center))
+        try:
+            q = view.GetDrawingReferencePoint()
+            for unit in (1.0, 25.4):
+                if math.hypot(q.X * unit - c.X, q.Y * unit - c.Y) < 100.0:
+                    return q.X * unit, q.Y * unit
+        except Exception as ex:
+            self.log(f"[view] reference point: {ex}")
+        return c.X, c.Y
+
+    def add_extra_view(self, lw, view, parent, rows, origin, center, spot, scale, w, h, blocked):
+        # Ek görünüşü ana görünüşten (parent) üretir: ona bağlı ve hizalı, aynı ölçek ve ayarlar, yalnız
+        # netleştirdiği noktaların numarası. view: view_plan()'daki kayıt; spot: ortasının yeri. Dönüş: Listing satırları
+        free = 0 if view["place"] == "left" else 1       # görünüşün kayabileceği yön; diğeri ana görünüşe hizalı
+        anchor, main = self.view_anchor(parent, center), self.model_to_drawing(parent, NXOpen.Point3d(*center))
+        point, unit, main_axes = list(anchor), 1.0, self.table_axes()[1]
+        point[free] = spot[free]
+        world = lambda v: self._add(self._add(self._mul(main_axes[0], v[0]), self._mul(main_axes[1], v[1])),
+                                    self._mul(main_axes[2], v[2]))
+        # Beklenen yön önce; NX sheet'i farklı yorumlarsa aynı yerin karşı yönü de geçerlidir
+        choices = [(side, [world(v) for v in dirs]) for side, dirs in self.VIEW_FROM.items()
+                   if side in next((a, b) for place, a, b in self.EXTRA_VIEWS if place == view["place"])]
+        choices.sort(key=lambda c: any(self._dist(a, b) > 1e-6 for a, b in zip(c[1], view["axes"])))
+        for attempt in range(4):
+            mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Extra View")
+            made = self.add_projected_view(parent, [v * unit for v in point])
+            states = [self.view_state(made, origin, axes, center, max(w, h)) for _, axes in choices]
+            if "ok" not in states and unit == 1.0:       # NX konumu inç almış olabilir
+                self.theSession.UndoToMark(mark, None)
+                unit = 1 / 25.4
+                continue
+            if "ok" not in states:
+                raise Exception("NX did not create it as an orthographic projection of the main view")
+            side, axes = choices[states.index("ok")]
+            c = self.model_to_drawing(made, NXOpen.Point3d(*center))
+            shift = spot[free] - (c.X, c.Y)[free]
+            if abs(shift) < 1.0 or attempt == 3:
+                break
+            self.theSession.UndoToMark(mark, None)       # NX kendi noktasını kullanır: farkı düzelt, yeniden ekle
+            point[free] += shift
+        spot = (c.X, c.Y)
+        off = abs((c.X - main.X, c.Y - main.Y)[1 - free])
+        where = "left of" if view["place"] == "left" else view["place"]
+        lines = [f"Extra view        : {made.Name} created {where} the main view, seen from {side}, projected from {parent.Name}" +
+                 ("" if off < 0.1 else f". WARNING: not aligned with the main view ({self.fmt(off)} mm)")]
         edges = self.set_smooth_edges(made)
         lines += [edges] if edges.startswith("WARNING") else []
         box, arrows = [tuple(v + spot[n % 2] for n, v in enumerate(b))
@@ -5309,7 +5349,7 @@ class Deep_test:
             mark = self.theSession.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, "Extra View")
             try:
                 around = [(left, top - block[1], left + block[0], top), frame]
-                self._view_lines += self.add_extra_view(lw, v, rows, origin, center, spots[v["place"]], scale, w, h, around)
+                self._view_lines += self.add_extra_view(lw, v, view, rows, origin, center, spots[v["place"]], scale, w, h, around)
             except Exception as ex:                      # ek görünüş olmasa da ana resim kalır
                 self.theSession.UndoToMark(mark, None)
                 self._view_lines.append(f"WARNING: The view {v['name']} could not be created: {ex}")
